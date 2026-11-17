@@ -6,12 +6,17 @@
                                       reconstruct a previous season's statistics into MongoDB
     python -m app.cli sync-uefa-history [--dir PATH] [--dry-run]
                                       store captured UEFA rankings (2023-2027) and pre-season club strength
+    python -m app.cli dataset [--season-id N] [--round-index N] [--limit N] [--write]
+                                      build the prediction dataset; read-only preview unless --write
+    python -m app.cli backtest [--models a,b] [--seasons 5,8] [--top-k N] [--json PATH] [--write]
+                                      walk-forward backtest on the dataset; read-only unless --write
     python -m app.cli sync-uefa [--snapshot PATH] [--dry-run]
                                       import UEFA ten-season club coefficients for the current Sport5 teams
 """
 from __future__ import annotations
 
 import argparse
+import json
 import asyncio
 import sys
 from datetime import UTC, datetime
@@ -27,6 +32,14 @@ from app.services.fantasy_data import FantasyDataService
 from app.ingestion.uefa import UefaSnapshotError, load_snapshot
 from app.services.history import HistorySyncError, sync_history
 from app.services.sync import SyncValidationError, sync
+from app.services.prediction_dataset import (
+    DatasetLeakageError,
+    build_dataset,
+    load_inputs,
+    preview_rows,
+    summarize,
+    write_dataset,
+)
 from app.services.uefa_strength import (
     SeasonTeams,
     UefaStrengthError,
@@ -34,6 +47,14 @@ from app.services.uefa_strength import (
     sync_uefa_history,
 )
 from app.services.uefa_sync import UefaSyncError, sync_uefa
+from app.prediction.backtest import (
+    BacktestIntegrityError,
+    format_report,
+    load_backtest_inputs,
+    run_backtest,
+    write_report,
+)
+from app.prediction.registry import DEFAULT_MODELS, MODELS
 
 DEFAULT_UEFA_SNAPSHOT = Path(__file__).resolve().parents[1] / "data" / "uefa" / "ten_year_club_coefficients_2027.json"
 DEFAULT_UEFA_RANKINGS_DIR = Path(__file__).resolve().parents[1] / "data" / "uefa" / "ten_year_rankings"
@@ -153,6 +174,73 @@ async def run_sync_uefa_history(directory: Path, dry_run: bool) -> int:
     return 0
 
 
+async def run_dataset(write: bool, season_id: int | None, round_index: int | None, limit: int) -> int:
+    """Build the prediction dataset from MongoDB. Without --write it is read-only (report + preview)."""
+    mongo = create_client(settings)
+    if mongo is None:
+        print("MONGODB_URI is not set (see backend/.env.example).", file=sys.stderr)
+        return 2
+    repo = FantasyRepository(mongo[settings.mongodb_database])
+    now = datetime.now(UTC)
+    try:
+        build = build_dataset(await load_inputs(repo), built_at=now.replace(tzinfo=None))
+        print("\n".join(summarize(build)))
+        for row in preview_rows(build, season_id, round_index, limit):
+            print(json.dumps(row, default=str, ensure_ascii=False))
+        if write:
+            result = await write_dataset(repo, build, now)
+            for name, w in result["written"].items():
+                print(f"wrote {name}: {w.inserted} new, {w.updated} updated, {result['removed'][name]} stale removed")
+        else:
+            print("(read-only: nothing written; use --write to store this dataset version)")
+    except DatasetLeakageError as exc:
+        print(f"Dataset aborted, nothing written: {exc}", file=sys.stderr)
+        return 1
+    except PyMongoError as exc:
+        print(f"Dataset failed during a database operation (safe to re-run): {exc}", file=sys.stderr)
+        return 1
+    finally:
+        await mongo.close()
+    return 0
+
+
+async def run_backtest_command(model_names: list[str], seasons: list[int] | None, top_k_size: int,
+                               json_path: Path | None, write: bool) -> int:
+    """Read-only unless `write`: then only the report is stored in backtest_runs."""
+    unknown = [m for m in model_names if m not in MODELS]
+    if unknown:
+        print(f"Unknown models {unknown}; available: {sorted(MODELS)}", file=sys.stderr)
+        return 2
+    mongo = create_client(settings)
+    if mongo is None:
+        print("MONGODB_URI is not set (see backend/.env.example).", file=sys.stderr)
+        return 2
+    repo = FantasyRepository(mongo[settings.mongodb_database])
+    now = datetime.now(UTC)
+    try:
+        inputs = await load_backtest_inputs(repo)
+        report = run_backtest(inputs, {m: MODELS[m] for m in model_names}, seasons, top_k_size, generated_at=now)
+        print("\n".join(format_report(report)))
+        if json_path is not None:
+            json_path.write_text(json.dumps(report, default=str, indent=1, ensure_ascii=False), encoding="utf-8")
+            print(f"full report written to {json_path}")
+        if write:
+            await repo.ensure_indexes()
+            await write_report(repo, report, now)
+            print(f"stored in backtest_runs as run {report['report_fingerprint'][:12]}")
+        else:
+            print("(read-only: nothing stored; use --write to keep the report in backtest_runs)")
+    except BacktestIntegrityError as exc:
+        print(f"Backtest aborted: {exc}", file=sys.stderr)
+        return 1
+    except PyMongoError as exc:
+        print(f"Backtest failed during a database operation: {exc}", file=sys.stderr)
+        return 1
+    finally:
+        await mongo.close()
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="python -m app.cli")
     commands = parser.add_subparsers(dest="command", required=True)
@@ -169,7 +257,23 @@ def main(argv: list[str] | None = None) -> int:
     )
     uefa_history_parser.add_argument("--dir", type=Path, default=DEFAULT_UEFA_RANKINGS_DIR, help="directory of *_seasons.json snapshots")
     uefa_history_parser.add_argument("--dry-run", action="store_true", help="build and report without writing")
+    dataset_parser = commands.add_parser("dataset", help="build the leakage-safe prediction dataset (read-only preview by default)")
+    dataset_parser.add_argument("--write", action="store_true", help="store the dataset version in prediction_features/targets")
+    dataset_parser.add_argument("--season-id", type=int, help="preview filter")
+    dataset_parser.add_argument("--round-index", type=int, help="preview filter")
+    dataset_parser.add_argument("--limit", type=int, default=5, help="preview rows")
+    bt = commands.add_parser("backtest", help="walk-forward backtest of registered models; read-only by default")
+    bt.add_argument("--models", default=",".join(DEFAULT_MODELS), help="comma-separated model names (see app/prediction/registry.py)")
+    bt.add_argument("--seasons", help="comma-separated season ids to evaluate (training still uses all earlier matchdays)")
+    bt.add_argument("--top-k", type=int, default=11)
+    bt.add_argument("--json", type=Path, help="also write the full structured report to this file")
+    bt.add_argument("--write", action="store_true", help="store the report in backtest_runs")
     args = parser.parse_args(argv)
+    if args.command == "backtest":
+        seasons = [int(s) for s in args.seasons.split(",")] if args.seasons else None
+        return asyncio.run(run_backtest_command(args.models.split(","), seasons, args.top_k, args.json, args.write))
+    if args.command == "dataset":
+        return asyncio.run(run_dataset(args.write, args.season_id, args.round_index, args.limit))
     if args.command == "sync-uefa-history":
         return asyncio.run(run_sync_uefa_history(args.dir, args.dry_run))
     if args.command == "sync-uefa":

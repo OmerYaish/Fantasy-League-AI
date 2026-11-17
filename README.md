@@ -140,6 +140,32 @@ python -m app.cli sync-uefa-history --dry-run
 python -m app.cli sync-uefa-history
 ```
 
+Prediction dataset (shared by all prediction algorithms; no models yet). One feature row per season,
+round and player, built only from fixtures that kicked off before the round's first kickoff (checked on
+every row), and target rows kept in a separate collection with quality labels
+(`official`, `reconstructed_validated_rules`, `reconstructed_rules_unverified`, `provisional_assumed_position`,
+`no_appearance`, `unavailable`). Unknown positions, prices and availability stay empty unless a
+pre-cutoff Sport5 pool snapshot exists:
+
+```powershell
+python -m app.cli dataset --season-id 8 --round-index 10 --limit 5   # read-only report + preview
+python -m app.cli dataset --write                                    # store version pd_v1 in prediction_features / prediction_targets
+```
+
+Walk-forward backtesting (`backend/app/prediction/`): every completed matchday is predicted by models
+fitted only on matchdays whose results were known before its first kickoff, then scored against
+its targets (verified and historical rules-unverified targets reported separately; provisional,
+unavailable and doubtful no-appearance targets excluded). Registered models live in
+`backend/app/prediction/registry.py`: two framework test dummies, Algorithm 1 Weighted Average + UEFA
+(version 1.0: `wa_uefa`, `wa_no_uefa`, `wa_uefa_calibrated`, a k/beta grid; version 1.1: `wa_uefa_v1_1` with
+appearance probability and previous-season shrinkage, plus its `wa11_*` ablations), Algorithm 2 Recent Form + UEFA
+(`rf_uefa_v2_0` and its `rf_v2_*` experiments: EWMA of reliable current-season points, same appearance model) and
+isolated `EXP_*` experiments:
+
+```powershell
+python -m app.cli backtest --json report.json   # read-only; add --write to store the report in backtest_runs
+```
+
 Check reconstruction against Sport5 (read-only; 3 list requests plus a small per-player sample):
 
 ```powershell

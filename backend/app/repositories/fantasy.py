@@ -84,6 +84,15 @@ INDEXES: dict[str, list[IndexModel]] = {
         IndexModel([("sport5_season_id", ASCENDING), ("sport5_team_id", ASCENDING), ("feature_version", ASCENDING)],
                    unique=True, name="season_team_version_unique"),
     ],
+    "prediction_features": [
+        IndexModel([("dataset_version", ASCENDING), ("season_id", ASCENDING), ("round_id", ASCENDING), ("player_id", ASCENDING)],
+                   unique=True, name="version_season_round_player_unique"),
+    ],
+    "prediction_targets": [
+        IndexModel([("dataset_version", ASCENDING), ("season_id", ASCENDING), ("round_id", ASCENDING), ("player_id", ASCENDING)],
+                   unique=True, name="version_season_round_player_unique"),
+    ],
+    "backtest_runs": [IndexModel([("run_id", ASCENDING)], unique=True, name="run_id_unique")],
     "player_snapshots": [
         IndexModel(
             [("season_id", ASCENDING), ("round_id", ASCENDING), ("player_id", ASCENDING)],
@@ -263,6 +272,15 @@ class FantasyRepository:
             teams = await self._db.teams.find({"season_id": season_id}).to_list()
             out.append((season_id, min(starts) if starts else None, {t["id"]: t.get("name") for t in teams}))
         return out
+
+    async def documents(self, collection: str, query: dict[str, Any]) -> list[dict[str, Any]]:
+        """Raw documents (without _id) for read-only bulk consumers such as the prediction dataset."""
+        docs = await self._db[collection].find(query).to_list()
+        return [{k: v for k, v in d.items() if k != "_id"} for d in docs]
+
+    async def document(self, collection: str, query: dict[str, Any]) -> dict[str, Any] | None:
+        d = await self._db[collection].find_one(query)
+        return None if d is None else {k: v for k, v in d.items() if k != "_id"}
 
     async def season_stats(self, season_id: int, player_id: int | None = None) -> dict[int, PlayerSeasonStats]:
         query: dict[str, Any] = {"season_id": season_id}
