@@ -35,6 +35,8 @@ class TrainingData:
     matchdays: tuple[MatchdayRef, ...]  # chronological
     features: tuple[Mapping[str, Any], ...]
     targets: tuple[Mapping[str, Any], ...]  # every target row of those matchdays, with its target_quality
+    fixtures: tuple[Mapping[str, Any], ...] = ()  # completed training fixtures, never upcoming results
+    appearances: tuple[Mapping[str, Any], ...] = ()  # per-fixture event facts; historical positions unchanged
 
     @property
     def is_empty(self) -> bool:

@@ -8,6 +8,8 @@ from .interface import PredictionModel
 from .weighted_average import CalibratedWeightedAverageUefa, WeightedAverageConfig, WeightedAverageUefa
 from .weighted_average_v11 import ABLATIONS, RELEASE_CONFIG, WeightedAverageUefaV11
 from .recent_form import EXPERIMENTS as RF_EXPERIMENTS, RecentFormUefa
+from .event_based import EXPERIMENTS as EVENT_EXPERIMENTS, EventBased
+from .gradient_boosting import EXPERIMENTS as GB_EXPERIMENTS, GradientBoosting
 
 
 def _wa(name: str, **params) -> Callable[[], PredictionModel]:
@@ -36,6 +38,14 @@ for _name, _cfg in ABLATIONS.items():
 for _name, _cfg in RF_EXPERIMENTS.items():
     MODELS[_name] = (lambda c, n: (lambda: RecentFormUefa(c, name=n)))(_cfg, _name)
 
+for _name, _cfg in EVENT_EXPERIMENTS.items():
+    MODELS[_name] = (lambda c, n: (lambda: EventBased(c, name=n)))(_cfg, _name)
+
+for _name, _cfg in GB_EXPERIMENTS.items():
+    MODELS[_name] = (lambda c, n: (lambda: GradientBoosting(c, name=n)))(_cfg, _name)
+
 DEFAULT_MODELS = ("dummy_constant_mean", "dummy_player_mean", "wa_uefa", "wa_uefa_v1_1")
 RF_COMPARISON = ("dummy_constant_mean", "dummy_player_mean", "wa_uefa_v1_1", "wa11_improved_no_uefa", *RF_EXPERIMENTS)
 V11_COMPARISON = ("dummy_constant_mean", "dummy_player_mean", "wa_uefa", "wa_no_uefa", "wa_uefa_v1_1", *ABLATIONS)
+EVENT_COMPARISON = ("dummy_constant_mean", "dummy_player_mean", "wa_uefa_v1_1", "rf_uefa_v2_0", *EVENT_EXPERIMENTS)
+GB_COMPARISON = ("wa_uefa_v1_1", "rf_uefa_v2_0", *GB_EXPERIMENTS)

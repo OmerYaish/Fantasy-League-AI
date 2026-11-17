@@ -60,6 +60,75 @@ DEFAULT_UEFA_SNAPSHOT = Path(__file__).resolve().parents[1] / "data" / "uefa" / 
 DEFAULT_UEFA_RANKINGS_DIR = Path(__file__).resolve().parents[1] / "data" / "uefa" / "ten_year_rankings"
 
 
+async def run_gradient_evaluation_command(allow_retrospective_positions: bool, seasons: list[int] | None,
+                                          top_k_size: int, json_path: Path | None) -> int:
+    from app.prediction.gradient_evaluation import format_gradient_evaluation, run_gradient_evaluation
+    from app.prediction.position_evaluation import load_current_season_pool
+
+    mongo = None
+    try:
+        mongo = create_client(settings)
+        if mongo is None:
+            print("MONGODB_URI is not set.", file=sys.stderr)
+            return 2
+        repo = FantasyRepository(mongo[settings.mongodb_database])
+        inputs = await load_backtest_inputs(repo)
+        pool = await load_current_season_pool(repo) if allow_retrospective_positions else None
+        result = run_gradient_evaluation(
+            inputs, pool=pool, allow_retrospective_positions=allow_retrospective_positions,
+            seasons=seasons, top_k_size=top_k_size, generated_at=datetime.now(UTC),
+        )
+        print("\n".join(format_gradient_evaluation(result)))
+        if json_path is not None:
+            json_path.write_text(json.dumps(result, default=str, indent=1), encoding="utf-8")
+            print(f"Gradient comparison report saved to {json_path}")
+    except BacktestIntegrityError as exc:
+        print(f"Gradient evaluation aborted: {exc}", file=sys.stderr)
+        return 1
+    except PyMongoError as exc:
+        print(f"Gradient evaluation database failure: {type(exc).__name__}", file=sys.stderr)
+        return 1
+    finally:
+        if mongo is not None:
+            await mongo.close()
+    return 0
+
+
+async def run_position_evaluation_command(allow_retrospective_positions: bool, seasons: list[int] | None,
+                                          top_k_size: int, json_path: Path | None) -> int:
+    from app.prediction.position_evaluation import (
+        format_position_evaluation, load_current_season_pool, run_position_evaluation,
+    )
+
+    mongo = None
+    try:
+        mongo = create_client(settings)
+        if mongo is None:
+            print("MONGODB_URI is not set.", file=sys.stderr)
+            return 2
+        repo = FantasyRepository(mongo[settings.mongodb_database])
+        inputs = await load_backtest_inputs(repo)
+        pool = await load_current_season_pool(repo) if allow_retrospective_positions else None
+        result = run_position_evaluation(
+            inputs, pool=pool, allow_retrospective_positions=allow_retrospective_positions,
+            seasons=seasons, top_k_size=top_k_size, generated_at=datetime.now(UTC),
+        )
+        print("\n".join(format_position_evaluation(result)))
+        if json_path is not None:
+            json_path.write_text(json.dumps(result, default=str, indent=1), encoding="utf-8")
+            print(f"Position comparison report saved to {json_path}")
+    except BacktestIntegrityError as exc:
+        print(f"Position evaluation aborted: {exc}", file=sys.stderr)
+        return 1
+    except PyMongoError as exc:
+        print(f"Position evaluation database failure: {type(exc).__name__}", file=sys.stderr)
+        return 1
+    finally:
+        if mongo is not None:
+            await mongo.close()
+    return 0
+
+
 async def run_sync(dry_run: bool) -> int:
     mongo = None if dry_run else create_client(settings)
     if not dry_run and mongo is None:
@@ -268,7 +337,25 @@ def main(argv: list[str] | None = None) -> int:
     bt.add_argument("--top-k", type=int, default=11)
     bt.add_argument("--json", type=Path, help="also write the full structured report to this file")
     bt.add_argument("--write", action="store_true", help="store the report in backtest_runs")
+    positions = commands.add_parser("backtest-positions", help="read-only strict/retrospective position comparison with event ablations")
+    positions.add_argument("--allow-retrospective-positions", action="store_true",
+                           help="explicitly enable a separately labelled exploratory current-season-pool comparison")
+    positions.add_argument("--seasons", help="comma-separated season ids to evaluate; training still uses earlier seasons")
+    positions.add_argument("--top-k", type=int, default=11)
+    positions.add_argument("--json", type=Path, help="write the comparison to a local JSON file (never MongoDB)")
+    gradient = commands.add_parser("backtest-gradient", help="read-only boosting ablations, references and separate strict events")
+    gradient.add_argument("--allow-retrospective-positions", action="store_true",
+                          help="also run a separately labelled exploratory Event-Based comparison; boosting keeps strict features")
+    gradient.add_argument("--seasons", help="comma-separated season ids to evaluate; training still uses earlier seasons")
+    gradient.add_argument("--top-k", type=int, default=11)
+    gradient.add_argument("--json", type=Path, help="write the comparison to a local JSON file (never MongoDB)")
     args = parser.parse_args(argv)
+    if args.command == "backtest-gradient":
+        seasons = [int(s) for s in args.seasons.split(",")] if args.seasons else None
+        return asyncio.run(run_gradient_evaluation_command(args.allow_retrospective_positions, seasons, args.top_k, args.json))
+    if args.command == "backtest-positions":
+        seasons = [int(s) for s in args.seasons.split(",")] if args.seasons else None
+        return asyncio.run(run_position_evaluation_command(args.allow_retrospective_positions, seasons, args.top_k, args.json))
     if args.command == "backtest":
         seasons = [int(s) for s in args.seasons.split(",")] if args.seasons else None
         return asyncio.run(run_backtest_command(args.models.split(","), seasons, args.top_k, args.json, args.write))

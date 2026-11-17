@@ -1,13 +1,22 @@
 # Fantasy League AI
 
+## Project Overview
+
 Local, standalone UEFA Champions League fantasy football app built on public Sport5 fantasy data:
 squad building, Sport5-equivalent scoring, match results and league screens, with a Hebrew (RTL) UI.
 It runs locally only; there are no user accounts and nothing is deployed.
 
+The prediction research backend estimates each player's Sport5 fantasy points for the **next
+Champions League matchday only**. Four approaches are implemented and evaluated; none is a proven
+replacement for the current Weighted Average reference. The planned recommendation workflow is
+pre-deadline player snapshots -> next-matchday predictions -> squad optimization under Sport5
+budget/club/formation constraints -> recommendations in the UI. Optimization and this integration
+are not implemented yet.
+
 ## Technology stack
 
 - **Frontend:** Next.js 16 (App Router), React 19, TypeScript, Tailwind CSS v4, Vitest
-- **Backend:** Python, FastAPI, Pydantic / pydantic-settings, httpx, async PyMongo
+- **Backend:** Python, FastAPI, Pydantic / pydantic-settings, httpx, async PyMongo, scikit-learn
 - **Database:** MongoDB Atlas (database `fantasy_league`)
 - **Data sources:** Sport5 fantasy API (public, read-only endpoints) and UEFA ten-season club
   coefficients captured from UEFA's public ranking page
@@ -18,6 +27,10 @@ It runs locally only; there are no user accounts and nothing is deployed.
   seasons reconstructed from fixtures/lineups/events, UEFA club coefficients and pre-season club strength.
 - **Scoring engine:** reconstructs Sport5's per-player, per-match points from lineups and events and
   checks them against Sport5's official totals.
+- **Prediction research:** shared historical dataset, chronological backtesting, appearance
+  probabilities, four prediction approaches, and controlled ablations (see
+  [Prediction Infrastructure](#prediction-infrastructure)). Models currently run through the
+  prediction/backtesting interface, not a production recommendation endpoint.
 - **REST API:** read-only data endpoints served from MongoDB (see [Data endpoints](#data-endpoints)).
 - **My Team** (`/`): pitch and bench view, player search and filters, squad validation (budget, club
   limit, formation), transfer counting and the transfer-window countdown. Drafts live in page memory
@@ -32,7 +45,7 @@ It runs locally only; there are no user accounts and nothing is deployed.
 
 - User accounts, authentication and saved squads
 - League persistence (creating/joining real leagues, standings, invitations)
-- Player point predictions and squad optimization
+- Squad optimization and integration of the selected prediction model into recommendations
 - Rules still to be decided: captain/vice-captain multiplier, chip effects, extra-transfer penalties,
   tie-breakers
 - Deployment
@@ -45,7 +58,8 @@ backend/    FastAPI + Pydantic (Python)
   app/ingestion/ Sport5 API client, raw payload schemas, normalization
   app/services/  Sport5 fetch service, sync, and database queries for the API
   app/repositories/ MongoDB access (collections, indexes, upserts)
-  app/cli.py     Manual commands (python -m app.cli sync)
+  app/prediction/ Model interfaces, registry, appearance estimation, walk-forward evaluation
+  app/cli.py     Manual ingestion, dataset and read-only prediction/backtesting commands
   app/models/    Normalized models returned by the API
   scripts/       Manual checks against the live Sport5 API (validate_current_season.py, verify_reconstruction.py)
   tests/
@@ -53,41 +67,204 @@ frontend/   Next.js (App Router, TypeScript, Tailwind CSS)
 docs/
 ```
 
-## Requirements
+## Prediction Infrastructure
 
-- Python 3.12+ (developed on 3.14)
+- **History:** the existing local database contains Champions League data from 2023/24 through
+  2026/27 (Sport5 season IDs 2, 5, 8, 12). MongoDB records and local UEFA snapshots are **not included
+  in this repository**; a fresh checkout may have no real-data backtesting inputs.
+- **Shared dataset `pd_v1`:** one pre-matchday feature row per season/round/player, with targets kept
+  separately. It includes player history/form, minutes and appearances, football events,
+  team/opponent context, and labelled preseason UEFA strengths. See the
+  [dataset builder and provenance rules](backend/app/services/prediction_dataset.py).
+- **Chronological walk-forward:** each model is refitted on earlier completed matchdays only.
+  A matchday enters training after its last kickoff plus three hours, before the next prediction
+  cutoff. No random train/test split or tuning on the four verified test matchdays is used.
+  See the [interface](backend/app/prediction/interface.py) and
+  [backtesting framework](backend/app/prediction/backtest.py).
+- **Appearance probability:** the [shared estimator](backend/app/prediction/appearance.py) combines
+  smoothed history, recent minutes/starts, previous-season experience, and pre-cutoff availability.
+  WA/RF/Event-Based and two-stage boosting account for nonparticipation; direct boosting learns
+  unconditional points without multiplying appearance probability again.
+- **Target quality:** `official`, `reconstructed_validated_rules`, and reliable `no_appearance`
+  zeros form the verified-scoring group only when that season's rules are verified.
+  `reconstructed_rules_unverified` and older-season zeros are evaluated separately.
+  `provisional_assumed_position`, `unavailable`, missing targets, and doubtful
+  `no_appearance_lineup_incomplete` labels do not enter accuracy metrics.
+- **UEFA history:** preseason ten-season coefficients and 50/30/20 weighted recent-season club
+  strength are supported by the [strength service](backend/app/services/uefa_strength.py).
+  Retrospective capture and missing-ranking labels are preserved; an absent ranking is not
+  silently treated as a genuinely observed zero.
+- **Leakage protections:** source events must precede each feature cutoff; training cannot contain
+  current/future matchday targets. Historical positions, availability and prices are not backfilled
+  from current records as verified facts. Strict events require a pre-cutoff position snapshot.
+  Boosting masks retrospective positions, availability and UEFA values and constructs event
+  prefixes at each historical feature row's own cutoff. No historical prices are used in evaluation.
+
+The original WA/RF implementations retain their documented use of retrospectively captured final
+preseason UEFA rankings. That known limitation is not erased by calling their targets "verified":
+the label verifies scoring rules, not every input's capture provenance.
+
+## Prediction Algorithms
+
+Registered factories and fixed experiment names are in the
+[model registry](backend/app/prediction/registry.py); default selections are unchanged.
+
+| Algorithm | Reference model | Version | Current assessment |
+|---|---|---|---|
+| 1 - Weighted Average + UEFA | `wa_uefa_v1_1` | `1.1+faf3261f52` | Current reference baseline; shrunk current/prior-season points plus appearance probability |
+| 2 - Recent Form + UEFA | `rf_uefa_v2_0` | `2.0+482be49d99` | EWMA-based form with the shared appearance estimator; no meaningful improvement over Algorithm 1 |
+| 3 - Event-Based | `event_v3` | `3.0+9346222839` | Predicts minutes, goals, assists, clean sheets, conceded goals and supported scoring events; strict historical coverage currently 0% |
+| 4 - Gradient Boosting | `gb_v4` | `4.0+4cd8979b56` | Experimental scikit-learn histogram boosting; fixed UEFA/appearance ablations and a two-stage appearance model |
+
+Algorithm 3 has a separately versioned **`EXP_event_v3_1_pool`**
+(`3.1-exploratory+9346222839`) evaluation variant. It accepts current-season pool positions only
+with explicit opt-in, labels them retrospective/unverified, and never overwrites historical rows.
+**Its results must never be presented as leakage-free historical performance.**
+
+Implementation formulas, assumptions, ablations and diagnostics are preserved in
+[Event-Based Prediction](docs/event-based-prediction.md) and
+[Gradient Boosting Prediction](docs/gradient-boosting-prediction.md). The earlier approaches are
+documented in their source modules:
+[Weighted Average v1.1](backend/app/prediction/weighted_average_v11.py) and
+[Recent Form v2.0](backend/app/prediction/recent_form.py).
+
+## Backtesting Results
+
+The 2026-11-17 read-only walk-forward run completed 50 matchdays. The primary verified-scoring
+comparison below covers the **same 2,872 eligible player-matchdays across four 2026/27 matchdays**,
+with **100% coverage for every listed model**. MAE/RMSE pool errors; Spearman and top-11 capture
+are matchday means. Historical-rules-unverified targets are kept separate in the detailed reports.
+
+| Model | MAE | RMSE | Spearman | Top-11 Capture |
+|---|---:|---:|---:|---:|
+| Weighted Average v1.1 | 1.4522 | 2.5080 | 0.3830 | 0.2478 |
+| Recent Form v2.0 | 1.4501 | 2.5137 | 0.3828 | 0.2783 |
+| Gradient Boosting v4.0 | 1.4360 | 2.5674 | 0.4024 | 0.3677 |
+| Two-stage Gradient Boosting (`gb_v4_two_stage`) | 1.4430 | 2.5098 | 0.3893 | 0.3762 |
+
+Strict `event_v3` cannot be included in this head-to-head comparison: **0% coverage**, because
+verified pre-cutoff fantasy positions are unavailable for completed evaluated matchdays.
+Missing predictions have no accuracy score; they are not zero-point predictions.
+
+**Separate exploratory Event-Based result:** MAE **1.4453**, RMSE **2.3979**, Spearman **0.4579**,
+top-11 capture **0.3834**, on a **2,859-row common cohort** (99.55% event coverage of the 2,872
+eligible rows). It uses retrospective/unverified pool positions and pool membership and is
+**not a leakage-free historical evaluation**. The cohort differs from the primary table; use
+the common-cohort reference metrics in the detailed reports rather than mixing the two tables.
+
+**Preliminary assessment:** only four verified-scoring matchdays are available. Boosting improves
+aggregate MAE/ranking/capture but worsens direct-model RMSE; two-stage results are mixed.
+Removing direct appearance features hurts boosting. The strict UEFA ablation is uninformative
+because valid historical UEFA inputs are missing. Keep Weighted Average as the reference;
+neither retrospective Event-Based gains nor biased older-season scores justify declaring a
+production winner. See the [full Event-Based report](docs/event-based-prediction.md) and
+[full Gradient Boosting report](docs/gradient-boosting-prediction.md) for all metrics, ablations,
+coverage, abstentions, history segments and confidence limitations.
+
+## Data Limitations
+
+- Historical Sport5 scoring rules are not fully verified; older targets are labelled and reported
+  separately, and usable historical labels under-represent some positions and scorers.
+- Historical fantasy positions are mostly unavailable. Tactical lineup locations are not Sport5
+  fantasy positions; assumed/current-pool classifications cannot repair point-in-time provenance.
+- Historical UEFA coefficient snapshots were captured retrospectively. Original reference models
+  preserve those labels; strict boosting excludes values without pre-cutoff evidence.
+- Reliable historical prices and availability snapshots are limited. Current prices are never
+  used to simulate historical budgets or optimization.
+- Some historical player identities are incomplete or duplicated. Current-pool identity matching
+  cannot resolve every old record.
+- Some debutants, transfers and other players are absent from pre-matchday feature populations;
+  their later appearances are counted but cannot be predicted retrospectively.
+- Strict Event-Based backtesting lacks verified historical positions; prospective snapshots do not
+  validate earlier matchdays. Event reconstruction and component calibration also remain imperfect.
+- Domestic-league data is intentionally excluded.
+
+## Next Steps
+
+1. Perform detailed error analysis across all prediction models.
+2. Compare model recommendations and player rankings, not only MAE.
+3. Evaluate squad optimization when reliable budget and price snapshots are available.
+4. Capture valid pre-deadline Sport5 player snapshots for future matchdays.
+5. Run prospective evaluations of Event-Based and Gradient Boosting.
+6. Select the final prediction model using additional verified data.
+7. Integrate the selected model into the recommendation workflow.
+
+## Developer Setup
+
+### Requirements
+
+- Python 3.12+ (latest backend validation used Python 3.12)
 - Node.js 20.9+ (developed on 24)
 
-## Backend (PowerShell)
+### Backend (PowerShell)
 
 ```powershell
-cd backend
+Set-Location backend
 python -m venv .venv
-.venv\Scripts\Activate.ps1
-pip install -r requirements.txt
-copy .env.example .env    # then set MONGODB_URI in .env
-uvicorn app.main:app --reload --port 8000
+.\.venv\Scripts\Activate.ps1
+python -m pip install -r requirements.txt
+if (-not (Test-Path .env)) { Copy-Item .env.example .env }
+# Edit backend\.env locally and set MONGODB_URI; never paste credentials into source or reports.
+python -m uvicorn app.main:app --reload --port 8000
 ```
+
+Dependencies include scikit-learn and threadpoolctl; NumPy/SciPy are installed transitively.
+The backend uses `requirements.txt` (no Python lock file is maintained). Settings resolve
+`backend\.env` relative to the backend source directory regardless of the launch directory;
+process environment variables can override it. Do not overwrite an existing local `.env`.
 
 Health check: <http://localhost:8000/api/health> returns `{"status":"ok"}` (works without a database).
 
-### MongoDB Atlas
+#### MongoDB Atlas
 
-1. Create a cluster and a database user with read/write access to the `fantasy_league` database.
+1. Configure access to the existing database; a read-only database account is sufficient for
+   backtesting. Read/write access is needed only for explicitly authorized ingestion commands.
 2. Under Network Access, allow your current IP address.
-3. Copy the `mongodb+srv://...` connection string into `backend/.env` as `MONGODB_URI` (never commit it).
+3. Set `MONGODB_URI` privately in `backend\.env` using `backend\.env.example` as the template.
+   Never commit the connection string or print it in diagnostics.
 
-### Synchronize Sport5 data
+MongoDB records and local UEFA snapshot files are not distributed through Git. Unit tests use
+synthetic fixtures/fake repositories and do not require historical MongoDB data. Real backtesting
+requires already populated `pd_v1` and source collections. If unavailable, report the data blocker;
+do not automatically synchronize or rebuild data to make a backtest run.
 
-Manual, from `backend/` (4 read-only Sport5 requests; per-player detail is not fetched):
+#### Backtesting (read-only)
+
+From `backend`, with the virtual environment active:
+
+```powershell
+python -m unittest discover -s tests -t . -q
+python -m app.cli backtest-gradient
+python -m app.cli backtest-positions
+python -m app.cli backtest --models "wa_uefa_v1_1,rf_uefa_v2_0,gb_v4,gb_v4_two_stage"
+
+# Optional local structured report, outside the repository:
+python -m app.cli backtest-gradient --json "$env:TEMP\fantasy-gradient-report.json"
+
+# Explicitly retrospective, separately labelled Event-Based comparisons:
+python -m app.cli backtest-gradient --allow-retrospective-positions
+python -m app.cli backtest-positions --allow-retrospective-positions
+```
+
+`backtest-gradient` runs all four boosting configurations against WA/RF and evaluates strict
+Event-Based separately. `backtest-positions` compares strict events and their fixed ablations;
+neither command has a `--write` flag. `--seasons 12` limits evaluation, not earlier training
+history; `--top-k` changes ranking diagnostics. Generic `backtest` is read-only unless explicitly
+passed `--write`; do not use that option for read-only evaluation. No synchronization or index
+creation is needed. The latest complete backend suite passed **383 tests**.
+
+#### Synchronize Sport5 data (manual writes; not needed for evaluation)
+
+Manual, from `backend/`; Sport5 access is read-only, but the normal command writes MongoDB:
 
 ```powershell
 python -m app.cli sync --dry-run   # fetch and validate only, no database needed
 python -m app.cli sync             # upsert the current season into MongoDB
 ```
 
-Everything is fetched and validated before writing; a failed run leaves stored data unchanged and is
-safe to re-run. Each sync also reconstructs every completed match of the season with
+Everything is fetched and validated before writing; a fetch/validation failure leaves stored data
+unchanged. Database writes use upserts and are safe to re-run after an interruption. Each sync also
+reconstructs every completed match of the season with
 `app/scoring` (appearances, minutes, per-match and per-round points, stored as `source="reconstructed"`
 next to Sport5's official records) and aborts before writing if fewer than 95% of reconstructed season
 totals match Sport5's official totals. Appearances and averages use Sport5's official season counts;
@@ -140,39 +317,31 @@ python -m app.cli sync-uefa-history --dry-run
 python -m app.cli sync-uefa-history
 ```
 
-Prediction dataset (shared by all prediction algorithms; no models yet). One feature row per season,
+Prediction dataset (shared by all four prediction algorithms). One feature row per season,
 round and player, built only from fixtures that kicked off before the round's first kickoff (checked on
 every row), and target rows kept in a separate collection with quality labels
 (`official`, `reconstructed_validated_rules`, `reconstructed_rules_unverified`, `provisional_assumed_position`,
-`no_appearance`, `unavailable`). Unknown positions, prices and availability stay empty unless a
-pre-cutoff Sport5 pool snapshot exists:
+`no_appearance`, `unavailable`). Missing prices/availability stay empty without a pre-cutoff pool
+snapshot; same-season current-pool positions can exist but are explicitly retrospective, not
+verified historical positions:
 
 ```powershell
 python -m app.cli dataset --season-id 8 --round-index 10 --limit 5   # read-only report + preview
 python -m app.cli dataset --write                                    # store version pd_v1 in prediction_features / prediction_targets
 ```
 
-Walk-forward backtesting (`backend/app/prediction/`): every completed matchday is predicted by models
-fitted only on matchdays whose results were known before its first kickoff, then scored against
-its targets (verified and historical rules-unverified targets reported separately; provisional,
-unavailable and doubtful no-appearance targets excluded). Registered models live in
-`backend/app/prediction/registry.py`: two framework test dummies, Algorithm 1 Weighted Average + UEFA
-(version 1.0: `wa_uefa`, `wa_no_uefa`, `wa_uefa_calibrated`, a k/beta grid; version 1.1: `wa_uefa_v1_1` with
-appearance probability and previous-season shrinkage, plus its `wa11_*` ablations), Algorithm 2 Recent Form + UEFA
-(`rf_uefa_v2_0` and its `rf_v2_*` experiments: EWMA of reliable current-season points, same appearance model) and
-isolated `EXP_*` experiments:
-
-```powershell
-python -m app.cli backtest --json report.json   # read-only; add --write to store the report in backtest_runs
-```
+The [registry](backend/app/prediction/registry.py) also retains legacy Algorithm 1 v1.0 models
+(`wa_uefa`, `wa_no_uefa`, `wa_uefa_calibrated`), fixed grids, the `wa11_*` and `rf_v2_*` ablations,
+framework dummies and isolated experiments. Use the reference names above for current comparisons;
+retrospective Event-Based requires the dedicated commands' explicit opt-in.
 
 Check reconstruction against Sport5 (read-only; 3 list requests plus a small per-player sample):
 
 ```powershell
-python scripts/verify_reconstruction.py 8
+python scripts\verify_reconstruction.py 8
 ```
 
-### Data endpoints
+#### Data endpoints
 
 Served from MongoDB only (no live Sport5 fallback):
 
@@ -188,18 +357,12 @@ Served from MongoDB only (no live Sport5 fallback):
 `503` when `MONGODB_URI` is unset, the database is unreachable, or no sync has run yet; `500` for other
 database errors. Interactive docs: <http://localhost:8000/docs>.
 
-Run the tests (from `backend/`, with the virtual environment active):
-
-```powershell
-python -m unittest discover -s tests -t .
-```
-
-## Frontend (PowerShell)
+### Frontend (PowerShell)
 
 ```powershell
 cd frontend
 npm install
-copy .env.example .env.local    # optional; defaults to http://localhost:8000
+if (-not (Test-Path .env.local)) { Copy-Item .env.example .env.local } # optional
 npm run dev
 ```
 
@@ -230,3 +393,19 @@ npm run build
 
 Start from `backend/.env.example` and `frontend/.env.example`. `.env` files, `backend/data/` (captured
 UEFA snapshots) and local tooling folders are git-ignored; never commit connection strings or credentials.
+
+## Documentation Map
+
+- [Architecture and repository layout](#repository-layout), [REST API](#data-endpoints), and
+  [configuration](#configuration) in this README describe the current application boundary.
+- [Shared dataset/provenance](backend/app/services/prediction_dataset.py),
+  [model contract](backend/app/prediction/interface.py), and
+  [walk-forward evaluation](backend/app/prediction/backtest.py) contain the canonical dataset and
+  prediction-infrastructure documentation.
+- [Historical UEFA strength](backend/app/services/uefa_strength.py) documents preseason construction.
+- [Event-Based report](docs/event-based-prediction.md): scoring expectations, position audit,
+  strict/exploratory separation, diagnostics and measured ablations.
+- [Gradient Boosting report](docs/gradient-boosting-prediction.md): feature policy, model versions,
+  fixed experiments, all quality groups, history/matchday breakdowns and recommendation.
+- [Earlier roster/portrait audit](docs/step-12a1-audit-findings.md): historical investigation context,
+  not a replacement for the current prediction status above.

@@ -68,6 +68,8 @@ class BacktestInputs:
     last_kickoff: dict[tuple[int, int], datetime]  # (season, round) -> latest kickoff of the round
     duplicate_identities: list[frozenset[int]] = field(default_factory=list)  # Sport5 ids of one person
     dataset_version: str = DEFAULT_DATASET_VERSION
+    fixtures: list[dict] = field(default_factory=list)
+    appearances: list[dict] = field(default_factory=list)
 
 
 def target_group(t: dict) -> str:
@@ -202,14 +204,21 @@ def _matchdays(inputs: BacktestInputs) -> list[_Matchday]:
     return out
 
 
-def _training(all_mds: list[_Matchday], evaluated: _Matchday) -> TrainingData:
+def _training(all_mds: list[_Matchday], evaluated: _Matchday, inputs: BacktestInputs) -> TrainingData:
     cutoff = evaluated.ref.cutoff_at
     done = [m for m in all_mds if m is not evaluated and m.ref.last_kickoff + RESULT_DELAY <= cutoff]
+    allowed = {(m.ref.season_id, m.ref.round_id) for m in done}
+    fixtures = [f for f in inputs.fixtures if (f["season_id"], f["round_id"]) in allowed
+                and f.get("is_finished") and f.get("kickoff") is not None
+                and f["kickoff"] + RESULT_DELAY <= cutoff]
+    fixture_keys = {(f["season_id"], f["id"]) for f in fixtures}
     return TrainingData(
         cutoff_at=cutoff,
         matchdays=tuple(m.ref for m in done),
         features=freeze([_model_view(r) for m in done for r in m.features]),
         targets=freeze([t for m in done for t in m.targets]),
+        fixtures=freeze(fixtures),
+        appearances=freeze([a for a in inputs.appearances if (a["season_id"], a["fixture_id"]) in fixture_keys]),
     )
 
 
@@ -292,11 +301,13 @@ def run_backtest(
             raise BacktestIntegrityError(f"matchday {label}: feature rows without targets {missing[:3]} (incomplete split)")
         eligible, excluded = _eligible(md.features, duplicates)
         unpredictable = sum(1 for t in md.targets if t.get("appeared") and not t.get("in_feature_universe"))
-        training = _training(all_mds, md)
+        training = _training(all_mds, md, inputs)
         check_training(training, ref)
 
         predictions = {}
         appearance_predictions = {}
+        event_predictions = {}
+        abstention_reasons = {}
         for name in names:
             model = models[name]()
             model_info.setdefault(name, {"name": model.name, "version": model.version, "description": model.description,
@@ -312,6 +323,13 @@ def run_backtest(
                 if v is not None and (not isinstance(v, (int, float)) or not math.isfinite(v)):
                     raise BacktestIntegrityError(f"{name} returned a non-finite prediction {v!r}")
             predictions[name] = out
+            explanations = getattr(model, "explanations", {})
+            abstention_reasons[name] = {
+                row_key(r): explanations.get(row_key(r), {}).get("reason") or "model_returned_no_prediction"
+                for r in eligible if out.get(row_key(r)) is None
+            }
+            if getattr(model, "is_exploratory", False):
+                model_info[name]["is_exploratory"] = True
             if hasattr(model, "predict_appearance"):
                 probs = model.predict_appearance(freeze([_model_view(r) for r in eligible]))
                 if set(probs) - expected:
@@ -320,6 +338,8 @@ def run_backtest(
                     if v is not None and (not isinstance(v, (int, float)) or not math.isfinite(v) or not 0 <= v <= 1):
                         raise BacktestIntegrityError(f"{name} returned an invalid appearance probability {v!r}")
                 appearance_predictions[name] = probs
+            if hasattr(model, "predict_events"):
+                event_predictions[name] = model.predict_events()
 
         groups = defaultdict(list)
         quality = Counter()
@@ -336,9 +356,12 @@ def run_backtest(
 
         per_model = {}
         for name in names:
-            per_model[name] = {"coverage": {}, "groups": {}, "appeared": {}, "segments": {}, "positions": {}}
+            per_model[name] = {"coverage": {}, "groups": {}, "appeared": {}, "segments": {}, "positions": {},
+                               "abstentions": {"all_eligible": dict(sorted(Counter(abstention_reasons[name].values()).items()))}}
             for g in GROUPS:
                 rows = groups.get(g, [])
+                per_model[name]["abstentions"][g] = dict(sorted(Counter(
+                    abstention_reasons[name][row_key(r)] for r in rows if row_key(r) in abstention_reasons[name]).items()))
                 scored = [(row_key(r), predictions[name].get(row_key(r)), targets[row_key(r)]["target_points"]) for r in rows]
                 valid = [s for s in scored if s[1] is not None]
                 per_model[name]["coverage"][g] = {"eligible": len(rows), "predicted": len(valid),
@@ -387,6 +410,9 @@ def run_backtest(
                 summary = appearance_summary(per_group.get(g, []))
                 per_model[name]["appearance"][g] = {k: summary[k] for k in ("n", "brier", "mean_probability", "observed_rate")}
 
+        for name, events in event_predictions.items():
+            per_model[name]["events"] = event_diagnostics(events, targets, inputs.fixtures, ref)
+
         common = {}
         for g in GROUPS:
             rows = groups.get(g, [])
@@ -423,6 +449,10 @@ def run_backtest(
             elig = sum(m["models"][name]["coverage"][g]["eligible"] for m in matchday_reports)
             pred = sum(m["models"][name]["coverage"][g]["predicted"] for m in matchday_reports)
             aggregate[name][g]["coverage"] = {"eligible": elig, "predicted": pred, "rate": pred / elig if elig else None}
+            reasons = Counter()
+            for md in matchday_reports:
+                reasons.update(md["models"][name]["abstentions"][g])
+            aggregate[name][g]["abstentions"] = dict(sorted(reasons.items()))
     for name in names:
         for g in GROUPS:
             aggregate[name][g]["appeared_diagnostic"] = _aggregate(pooled_appeared[name][g], appeared_md_scores[name][g], top_k_size)
@@ -460,6 +490,12 @@ def run_backtest(
         "matchdays": matchday_reports,
         "limitations": LIMITATIONS,
     }
+    report["evaluation_mode"] = ("exploratory_retrospective_unverified"
+                                  if any(m.get("is_exploratory") for m in report["models"]) else "strict")
+    if report["evaluation_mode"] != "strict":
+        from .position_evaluation import WARNING
+
+        report["limitations"] = [*LIMITATIONS, WARNING]
     report["report_fingerprint"] = hashlib.sha256(json.dumps(report, default=str, sort_keys=True).encode()).hexdigest()
     report["generated_at"] = generated_at
     return report
@@ -494,6 +530,10 @@ def input_fingerprint(inputs: BacktestInputs) -> str:
         h.update(repr((row_key(r), r.get("cutoff_at"), r.get("max_source_kickoff"), r.get("built_at"))).encode())
     for t in sorted(inputs.targets, key=row_key):
         h.update(repr((row_key(t), t.get("target_points"), t.get("target_quality"))).encode())
+    for rows, key in ((inputs.fixtures, lambda f: (f["season_id"], f["id"])),
+                      (inputs.appearances, lambda a: (a["season_id"], a["fixture_id"], a["player_id"]))):
+        for r in sorted(rows, key=key):
+            h.update(json.dumps(r, default=str, sort_keys=True).encode())
     return h.hexdigest()
 
 
@@ -505,7 +545,8 @@ async def load_backtest_inputs(repo, dataset_version: str = DEFAULT_DATASET_VERS
     features = await repo.documents("prediction_features", {"dataset_version": dataset_version})
     targets = await repo.documents("prediction_targets", {"dataset_version": dataset_version})
     last = {}
-    for f in await repo.documents("fixtures", {}):
+    fixtures = await repo.documents("fixtures", {})
+    for f in fixtures:
         if f.get("kickoff") is None:
             continue
         key = (f["season_id"], f["round_id"])
@@ -515,13 +556,46 @@ async def load_backtest_inputs(repo, dataset_version: str = DEFAULT_DATASET_VERS
         if p.get("name"):
             groups[(p["team_id"], " ".join(p["name"].split()))].add(p["id"])
     duplicates = [frozenset(ids) for ids in groups.values() if len(ids) > 1]
-    return BacktestInputs(features, targets, last, duplicates, dataset_version)
+    from .event_history import prepare_event_history
+
+    appearances = await repo.documents("player_match_stats", {"source": "reconstructed"})
+    raw = await repo.documents("fixture_results", {})
+    event_fixtures, event_appearances = prepare_event_history(fixtures, appearances, raw)
+    return BacktestInputs(features, targets, last, duplicates, dataset_version, event_fixtures, event_appearances)
+
+
+def event_diagnostics(predictions: dict, targets: dict, fixtures: list[dict], ref: MatchdayRef) -> dict:
+    """Score event expectations only after prediction; never pass evaluated outcomes to a model."""
+    out = {}
+    for predicted, observed in (("minutes", "minutes"), ("goals", "goals"), ("assists", "assists"),
+                                ("clean_sheet_60_probability", "clean_sheet_60")):
+        pairs = [(p[predicted], targets[k][observed]) for k, p in predictions.items()
+                 if k in targets and p.get(predicted) is not None and targets[k].get(observed) is not None
+                 and targets[k].get("target_quality") != "no_appearance_lineup_incomplete"]
+        out[predicted] = {"n": len(pairs), "mae": mae([p for p, _ in pairs], [y for _, y in pairs]),
+                          "mean_predicted": sum(p for p, _ in pairs) / len(pairs) if pairs else None,
+                          "mean_observed": sum(y for _, y in pairs) / len(pairs) if pairs else None}
+        if predicted == "clean_sheet_60_probability":
+            out[predicted]["brier"] = appearance_summary(pairs)["brier"]
+    actual = {(f["id"], team): goals for f in fixtures
+              if f["season_id"] == ref.season_id and f["round_id"] == ref.round_id
+              for team, goals in ((f["team_a_id"], f.get("team_a_goals")), (f["team_b_id"], f.get("team_b_goals")))
+              if goals is not None}
+    team = {(f["fixture_id"], p["team_id"]): (f["team_goals"], f["team_clean_sheet_probability"], f["opponent_team_id"])
+            for p in predictions.values() for f in p.get("fixtures", ())}
+    pairs = [(v[0], actual[k]) for k, v in team.items() if k in actual]
+    out["team_goals"] = {"n": len(pairs), "mae": mae([p for p, _ in pairs], [y for _, y in pairs])}
+    out["team_clean_sheet"] = appearance_summary(
+        [(v[1], actual[(k[0], v[2])] == 0) for k, v in team.items() if (k[0], v[2]) in actual])
+    return out
 
 
 def format_report(report: dict) -> list[str]:
     def f(x, digits=3):
         return "-" if x is None else f"{x:.{digits}f}"
     out = [f"Walk-forward backtest  dataset {report['dataset_version']}  fingerprint {report['report_fingerprint'][:12]}"]
+    if report.get("evaluation_mode", "strict") != "strict":
+        out.append("  EXPLORATORY: retrospective/unverified position inputs; NOT fully leakage-free historical performance.")
     for m in report["models"]:
         out.append(f"  model {m['name']} v{m['version']}{'  [FRAMEWORK DUMMY - not one of the planned algorithms]' if m['is_framework_dummy'] else ''}")
     p = report["periods"]
@@ -537,6 +611,8 @@ def format_report(report: dict) -> list[str]:
             out.append(f"    {name:<22} n {a['n']:>6}  coverage {f(a['coverage']['rate'])}  MAE {f(a['mae'])}  RMSE {f(a['rmse'])}  "
                        f"Spearman {f(a['spearman_mean'])} ({a['spearman_matchdays']} md, {a['spearman_undefined_matchdays']} undefined)  "
                        f"top-{a['top_k']} precision {f(a['top_k_precision_mean'])} capture {f(a['top_k_capture_mean'])}")
+            if a.get("abstentions"):
+                out.append(f"      abstentions {a['abstentions']}")
         for name, a in report["common_population"][g].items():
             out.append(f"    common  {name:<14} n {a['n']:>6}  MAE {f(a['mae'])}  RMSE {f(a['rmse'])}  Spearman {f(a['spearman_mean'])}")
     out.append("  limitations:")
