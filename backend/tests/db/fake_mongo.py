@@ -1,0 +1,167 @@
+"""In-memory stand-in for the subset of PyMongo's async API the repository uses.
+
+Documents and filters are round-tripped through BSON, so values behave as they would in MongoDB
+(non-string keys fail, datetimes lose microseconds and tzinfo). Unique indexes are enforced.
+Supported filters: equality, {"$ne": value} and {"$in": [...]}. Supported updates: $set and $setOnInsert.
+Failures can be injected for every operation (FakeDatabase.failure) or for one collection method
+(FakeDatabase.fail_on["players.bulk_write"] = error).
+"""
+from __future__ import annotations
+
+import copy
+from dataclasses import dataclass
+from typing import Any
+
+import bson
+from pymongo.errors import DuplicateKeyError, PyMongoError
+
+
+def _bson(value: dict[str, Any]) -> dict[str, Any]:
+    return bson.decode(bson.encode(value))
+
+
+def _matches(doc: dict[str, Any], query: dict[str, Any]) -> bool:
+    for field, condition in query.items():
+        value = doc.get(field)
+        if isinstance(condition, dict) and "$ne" in condition:
+            if value == condition["$ne"]:
+                return False
+        elif isinstance(condition, dict) and "$in" in condition:
+            if value not in condition["$in"]:
+                return False
+        elif value != condition:
+            return False
+    return True
+
+
+def _sort(docs: list[dict[str, Any]], sort: list[tuple[str, int]] | None) -> list[dict[str, Any]]:
+    for field, direction in reversed(sort or []):
+        # MongoDB orders null before any value
+        docs = sorted(docs, key=lambda d: (d.get(field) is not None, d.get(field)), reverse=direction < 0)
+    return docs
+
+
+@dataclass
+class _Result:
+    upserted_count: int = 0
+    matched_count: int = 0
+    modified_count: int = 0
+    deleted_count: int = 0
+
+
+class _Cursor:
+    def __init__(self, docs: list[dict[str, Any]]):
+        self._docs = docs
+
+    async def to_list(self, length: int | None = None) -> list[dict[str, Any]]:
+        return self._docs[:length] if length else self._docs
+
+
+class FakeCollection:
+    def __init__(self, database: FakeDatabase, name: str):
+        self._database = database
+        self.name = name
+        self.docs: list[dict[str, Any]] = []
+        self.indexes: dict[str, dict[str, Any]] = {}
+        self._next_id = 1
+
+    async def create_indexes(self, models: list[Any]) -> list[str]:
+        self._database.check(self.name, "create_indexes")
+        for model in models:
+            doc = model.document
+            self.indexes[doc["name"]] = doc
+        return [m.document["name"] for m in models]
+
+    async def bulk_write(self, ops: list[Any], ordered: bool = True) -> _Result:
+        self._database.check(self.name, "bulk_write")
+        result = _Result()
+        for op in ops:
+            query, update, upsert = _bson(op._filter), _bson(op._doc), op._upsert
+            existing = next((d for d in self.docs if _matches(d, query)), None)
+            if existing is not None:
+                result.matched_count += 1
+                updated = {**existing, **update.get("$set", {})}
+                if updated != existing:
+                    result.modified_count += 1
+                self._replace(existing, updated)
+            elif upsert:
+                result.upserted_count += 1
+                new = {"_id": self._next_id, **query, **update.get("$setOnInsert", {}), **update.get("$set", {})}
+                self._next_id += 1
+                self._replace(None, new)
+        return result
+
+    async def update_many(self, query: dict[str, Any], update: dict[str, Any]) -> _Result:
+        self._database.check(self.name, "update_many")
+        query, update = _bson(query), _bson(update)
+        result = _Result()
+        for doc in [d for d in self.docs if _matches(d, query)]:
+            result.matched_count += 1
+            updated = {**doc, **update["$set"]}
+            if updated != doc:
+                result.modified_count += 1
+            self._replace(doc, updated)
+        return result
+
+    async def delete_many(self, query: dict[str, Any]) -> _Result:
+        self._database.check(self.name, "delete_many")
+        query = _bson(query)
+        doomed = [d for d in self.docs if _matches(d, query)]
+        self.docs = [d for d in self.docs if not any(d is x for x in doomed)]
+        return _Result(deleted_count=len(doomed))
+
+    async def distinct(self, field: str, query: dict[str, Any]) -> list[Any]:
+        self._database.check(self.name, "distinct")
+        query = _bson(query)
+        return sorted({d.get(field) for d in self.docs if _matches(d, query)})
+
+    async def insert_one(self, doc: dict[str, Any]) -> None:
+        self._database.check(self.name, "insert_one")
+        self._replace(None, {"_id": self._next_id, **_bson(doc)})
+        self._next_id += 1
+
+    async def find_one(self, query: dict[str, Any], sort: list[tuple[str, int]] | None = None) -> dict[str, Any] | None:
+        self._database.check(self.name, "find_one")
+        docs = _sort([d for d in self.docs if _matches(d, _bson(query))], sort)
+        return copy.deepcopy(docs[0]) if docs else None
+
+    def find(self, query: dict[str, Any], sort: list[tuple[str, int]] | None = None) -> _Cursor:
+        self._database.check(self.name, "find")
+        return _Cursor(copy.deepcopy(_sort([d for d in self.docs if _matches(d, _bson(query))], sort)))
+
+    def _replace(self, old: dict[str, Any] | None, new: dict[str, Any]) -> None:
+        new = _bson(new)
+        for index in self.indexes.values():
+            if not index.get("unique"):
+                continue
+            key = [new.get(f) for f in index["key"]]
+            if any(d is not old and [d.get(f) for f in index["key"]] == key for d in self.docs):
+                raise DuplicateKeyError(f"E11000 duplicate key error index: {index['name']}")
+        if old is None:
+            self.docs.append(new)
+        else:
+            self.docs[self.docs.index(old)] = new
+
+
+class FakeDatabase:
+    def __init__(self) -> None:
+        self._collections: dict[str, FakeCollection] = {}
+        self.failure: PyMongoError | None = None  # set to make every operation raise
+        self.fail_on: dict[str, PyMongoError] = {}  # "collection.method" -> error
+
+    def check(self, collection: str = "", method: str = "") -> None:
+        if self.failure is not None:
+            raise self.failure
+        if f"{collection}.{method}" in self.fail_on:
+            raise self.fail_on[f"{collection}.{method}"]
+
+    def __getitem__(self, name: str) -> FakeCollection:
+        return self._collections.setdefault(name, FakeCollection(self, name))
+
+    def __getattr__(self, name: str) -> FakeCollection:
+        if name.startswith("_"):
+            raise AttributeError(name)
+        return self[name]
+
+    def snapshot(self) -> dict[str, list[dict[str, Any]]]:
+        return {name: copy.deepcopy(c.docs) for name, c in self._collections.items()}

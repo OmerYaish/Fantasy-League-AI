@@ -1,0 +1,42 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+*.egg-info/
+
+# Node.js / Next.js (see also frontend/.gitignore)
+node_modules/
+.next/
+out/
+*.tsbuildinfo
+npm-debug.log*
+
+# Environment files
+.env
+.env.*
+!.env.example
+
+# Editors, OS and temporary files
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+*.log
+*.tmp
+tmp/
+
+# Third-party data snapshots (not redistributed)
+backend/data/
+
+# Local tooling (Claude Code preview configuration)
+.claude/
+
+# Database exports and local data dumps
+*.bson
+*.dump
+*.archive
+dump/
