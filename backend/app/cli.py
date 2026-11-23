@@ -10,6 +10,10 @@
                                       build the prediction dataset; read-only preview unless --write
     python -m app.cli backtest [--models a,b] [--seasons 5,8] [--top-k N] [--json PATH] [--write]
                                       walk-forward backtest on the dataset; read-only unless --write
+    python -m app.cli freeze-predictions --season-id 12 --round-index 5 [--models a,b] [--out DIR]
+                                      freeze predictions before the transfer deadline (writes a file only)
+    python -m app.cli evaluate-freeze FILE [--expected-sha SHA] [--json PATH]
+                                      score a freeze after its matchday (read-only)
     python -m app.cli sync-uefa [--snapshot PATH] [--dry-run]
                                       import UEFA ten-season club coefficients for the current Sport5 teams
 """
@@ -55,6 +59,16 @@ from app.prediction.backtest import (
     write_report,
 )
 from app.prediction.registry import DEFAULT_MODELS, MODELS
+from app.prediction.freeze import (
+    DEFAULT_FREEZE_MODELS,
+    FreezeError,
+    build_freeze,
+    evaluate_freeze,
+    load_freeze,
+    validate_models,
+    write_freeze,
+)
+from app.services.deadlines import DeadlineUnverifiable, now_utc, season_round_deadline
 
 DEFAULT_UEFA_SNAPSHOT = Path(__file__).resolve().parents[1] / "data" / "uefa" / "ten_year_club_coefficients_2027.json"
 DEFAULT_UEFA_RANKINGS_DIR = Path(__file__).resolve().parents[1] / "data" / "uefa" / "ten_year_rankings"
@@ -310,6 +324,98 @@ async def run_backtest_command(model_names: list[str], seasons: list[int] | None
     return 0
 
 
+async def run_freeze_predictions(season_id: int, round_index: int, model_names: list[str], out_dir: Path,
+                                 allow_additional: bool) -> int:
+    """Read-only for MongoDB and Sport5; writes only the freeze file and its ledger line."""
+    mongo = create_client(settings)
+    if mongo is None:
+        print("MONGODB_URI is not set (see backend/.env.example).", file=sys.stderr)
+        return 2
+    repo = FantasyRepository(mongo[settings.mongodb_database])
+    client = Sport5Client(settings.sport5_api_base_url, settings.sport5_timeout_seconds)
+    try:
+        validate_models(model_names)
+        live = FantasyDataService(client, settings.sport5_league_id, season_id=season_id)
+        deadline = season_round_deadline(live.season(), live.fixtures())  # one live read-only request
+        verified_at = now_utc()
+        source = {"source": "Sport5 Leagues/Get, live, read-only", "verified_at": verified_at.isoformat()}
+        print(f"Verified deadline: round {deadline.round_id}, {deadline.deadline.isoformat()} "
+              f"(first kickoff {deadline.first_kickoff.isoformat()}); now {verified_at.astimezone(deadline.deadline.tzinfo).isoformat()}")
+        payload = await build_freeze(repo, season_id, round_index, model_names, deadline, verified_at, source)
+        if deadline.passed(now_utc()):
+            raise FreezeError("the deadline passed while the predictions were being built; nothing was written")
+        result = write_freeze(payload, out_dir, allow_additional)
+    except (FreezeError, DeadlineUnverifiable, BacktestIntegrityError, DatasetLeakageError) as exc:
+        print(f"Freeze refused, nothing written: {exc}", file=sys.stderr)
+        return 1
+    except Sport5Error as exc:
+        print(f"Freeze refused, nothing written: the deadline could not be verified live ({exc})", file=sys.stderr)
+        return 1
+    except PyMongoError as exc:
+        print(f"Freeze failed during a database read: {exc}", file=sys.stderr)
+        return 1
+    finally:
+        client.close()
+        await mongo.close()
+    pop = payload["population"]
+    print(f"Frozen season {season_id} round {payload['round_id']} (matchday {round_index}) at {payload['predicted_at']}")
+    print(f"  snapshot {payload['snapshot']['kind']} {payload['snapshot']['id']} captured {payload['snapshot']['captured_at_local']}")
+    print(f"  population: {pop['eligible']} eligible of {pop['feature_rows']} candidates; excluded {pop['excluded_counts']}")
+    for name, block in payload["models"].items():
+        print(f"  {name:<18} {block['version']:<18} predicted {block['coverage']['predicted']}/{block['coverage']['eligible']}"
+              f"  abstentions {block['coverage']['abstentions']}")
+    print(f"  file: {result['path']}")
+    print(f"  payload_sha256 (RECORD THIS EXTERNALLY BEFORE THE DEADLINE): {result['payload_sha256']}")
+    print(f"  file_sha256: {result['file_sha256']}")
+    if result["earlier_freezes_of_round"]:
+        print(f"  note: {result['earlier_freezes_of_round']} earlier freeze(s) of this round are listed in the ledger")
+    return 0
+
+
+async def run_evaluate_freeze(path: Path, expected_sha: str | None, json_path: Path | None, allow_version_mismatch: bool) -> int:
+    """Read-only: verifies the freeze, builds the round's results in memory and scores the frozen predictions."""
+    mongo = create_client(settings)
+    if mongo is None:
+        print("MONGODB_URI is not set (see backend/.env.example).", file=sys.stderr)
+        return 2
+    repo = FantasyRepository(mongo[settings.mongodb_database])
+    try:
+        document = load_freeze(path, expected_sha)
+        report = await evaluate_freeze(repo, document, now_utc(), allow_version_mismatch)
+    except (FreezeError, DeadlineUnverifiable, DatasetLeakageError) as exc:
+        print(f"Evaluation refused: {exc}", file=sys.stderr)
+        return 1
+    except PyMongoError as exc:
+        print(f"Evaluation failed during a database read: {exc}", file=sys.stderr)
+        return 1
+    finally:
+        await mongo.close()
+    ledger = Path(path).parent / "freeze-ledger.jsonl"
+    if ledger.exists():
+        same = [line for line in ledger.read_text(encoding="utf-8").splitlines()
+                if f'"round_id":{report["round_id"]}' in line and f'"season_id":{report["season_id"]}' in line]
+        if len(same) > 1:
+            print(f"WARNING: {len(same)} freezes exist for this round (see {ledger}); evaluate the first, pre-registered one.")
+    print(f"Frozen-prediction evaluation, season {report['season_id']} matchday {report['round_index']} "
+          f"(payload {report['freeze_payload_sha256'][:16]}); predictions read from the freeze, no model re-run")
+    print(f"  population {report['population']['eligible']}, target groups {report['population']['target_groups']}; "
+          f"appeared outside the frozen population: {len(report['population']['appeared_outside_frozen_population'])}")
+    fmt = lambda x: "-" if x is None else f"{x:.3f}"  # noqa: E731
+    for group, res in report["results"].items():
+        print(f"  [{group}] eligible with a valid target {res['eligible_with_valid_target']}; common predicted {res['common_population']['n']}")
+        for scope, metrics in (("own", res["own_predictions"]), ("common", res["common_population"]["metrics"])):
+            for name, m in metrics.items():
+                tops = " ".join(f"top{k} {m[f'top{k}']['points']}/{m[f'top{k}']['best_points']}" if m.get(f"top{k}") else f"top{k} -"
+                                for k in (5, 10, 11))
+                print(f"    {scope:<6} {name:<18} n {m['n']:>4} cov {fmt(m['coverage'])} MAE {fmt(m['mae'])} RMSE {fmt(m['rmse'])} "
+                      f"Spearman {fmt(m['spearman'])} {tops}")
+    if json_path is not None:
+        with open(json_path, "x", encoding="utf-8") as fh:  # never overwrites
+            fh.write(json.dumps(report, indent=1, ensure_ascii=False, default=str))
+        print(f"report written to {json_path}")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="python -m app.cli")
     commands = parser.add_subparsers(dest="command", required=True)
@@ -349,7 +455,22 @@ def main(argv: list[str] | None = None) -> int:
     gradient.add_argument("--seasons", help="comma-separated season ids to evaluate; training still uses earlier seasons")
     gradient.add_argument("--top-k", type=int, default=11)
     gradient.add_argument("--json", type=Path, help="write the comparison to a local JSON file (never MongoDB)")
+    fz = commands.add_parser("freeze-predictions", help="freeze next-matchday predictions before the transfer deadline (file only)")
+    fz.add_argument("--season-id", type=int, required=True)
+    fz.add_argument("--round-index", type=int, required=True, help="matchday number within the season, e.g. 5")
+    fz.add_argument("--models", default=",".join(DEFAULT_FREEZE_MODELS))
+    fz.add_argument("--out", type=Path, default=Path("../freezes"), help="directory for freeze files and the ledger")
+    fz.add_argument("--allow-additional", action="store_true", help="allow another freeze of an already frozen round")
+    ev = commands.add_parser("evaluate-freeze", help="score a freeze after its matchday (read-only)")
+    ev.add_argument("file", type=Path)
+    ev.add_argument("--expected-sha", help="payload_sha256 recorded externally at freeze time")
+    ev.add_argument("--json", type=Path, help="write the evaluation report to a new local file")
+    ev.add_argument("--allow-version-mismatch", action="store_true")
     args = parser.parse_args(argv)
+    if args.command == "freeze-predictions":
+        return asyncio.run(run_freeze_predictions(args.season_id, args.round_index, args.models.split(","), args.out, args.allow_additional))
+    if args.command == "evaluate-freeze":
+        return asyncio.run(run_evaluate_freeze(args.file, args.expected_sha, args.json, args.allow_version_mismatch))
     if args.command == "backtest-gradient":
         seasons = [int(s) for s in args.seasons.split(",")] if args.seasons else None
         return asyncio.run(run_gradient_evaluation_command(args.allow_retrospective_positions, seasons, args.top_k, args.json))

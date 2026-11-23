@@ -27,9 +27,14 @@ T1 = datetime(2026, 11, 4, 10, 0, tzinfo=UTC)
 T2 = datetime(2026, 11, 5, 10, 0, tzinfo=UTC)
 
 
-def sync_fake(db: FakeDatabase, fake: FakeSport5 | None = None, synced_at: datetime = T1, max_detail_requests: int = 20):
+# The fixture round's transfer deadline is 2026-10-12 19:15 Israel time; existing tests sync before it.
+BEFORE_DEADLINE = datetime(2026, 10, 10, 9, 0, tzinfo=UTC)
+
+
+def sync_fake(db: FakeDatabase, fake: FakeSport5 | None = None, synced_at: datetime = T1, max_detail_requests: int = 20,
+              clock=lambda: BEFORE_DEADLINE):
     source = FantasyDataService((fake or FakeSport5()).client(), league_id=5, cache_ttl_seconds=600)
-    return asyncio.run(sync(source, FantasyRepository(db), synced_at, max_detail_requests, detail_delay=0))
+    return asyncio.run(sync(source, FantasyRepository(db), synced_at, max_detail_requests, detail_delay=0, clock=clock))
 
 
 def docs(db: FakeDatabase, name: str) -> list[dict]:

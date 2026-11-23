@@ -179,6 +179,29 @@ coverage, abstentions, history segments and confidence limitations.
   validate earlier matchdays. Event reconstruction and component calibration also remain imperfect.
 - Domestic-league data is intentionally excluded.
 
+## Prospective Prediction Freezes
+
+Predictions for an upcoming matchday are frozen before Sport5's **transfer deadline** and scored only
+after the matchday. Sport5 times are interpreted as `Asia/Jerusalem` (never UTC); a deadline that
+cannot be verified blocks the protected operation.
+
+- `sync` stores pool data (team, position, price, availability) append-only: each sync before the
+  current round's deadline adds an immutable `pool_captures` document (capture time, processing time,
+  SHA-256 of its rows). Existing `player_snapshots` rows, including `first_synced_at`, are never
+  modified; nothing is written for a round once its deadline has passed or cannot be verified.
+- `freeze-predictions` verifies the deadline live, uses the latest capture made before it, builds the
+  round's features in memory (pd_v1 is not modified), reuses the backtest's split and eligibility
+  logic, runs the fixed registered models (`wa_uefa_v1_1`, `gb_v4`, `gb_v4_two_stage`, strict
+  `event_v3`; exploratory models are refused) and writes a new canonical JSON file plus a ledger line.
+  Record its **`payload_sha256`** externally before the deadline.
+- `evaluate-freeze` verifies the hashes and versions, waits for the completed matchday, and scores
+  the frozen predictions (no model is re-run) on the frozen population.
+
+```powershell
+python -m app.cli freeze-predictions --season-id 12 --round-index 5 --out ..\freezes
+python -m app.cli evaluate-freeze ..\freezes\<freeze file> --expected-sha <payload_sha256>
+```
+
 ## Next Steps
 
 1. Perform detailed error analysis across all prediction models.

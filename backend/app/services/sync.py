@@ -21,7 +21,11 @@ from collections import Counter
 from dataclasses import dataclass, field
 from datetime import datetime
 
+from typing import Callable
+
+from app.core.canonical import canonical_sha256, sha256_hex
 from app.models.fantasy import Fixture, Player, PlayerDetail, Season, Team
+from app.services.deadlines import DeadlineUnverifiable, RoundDeadline, now_utc, season_round_deadline
 from app.repositories.fantasy import (
     OFFICIAL,
     RECONSTRUCTED,
@@ -64,6 +68,8 @@ class SeasonData:
     reconstruction: Reconstruction
     official_details: list[PlayerDetail] = field(default_factory=list)
     details_not_fetched: list[int] = field(default_factory=list)  # conflicts beyond the request cap
+    # When the player pool (prices, positions, availability) was fetched from Sport5: the capture time.
+    pool_fetched_at: datetime | None = None
 
 
 @dataclass
@@ -77,6 +83,7 @@ class SyncSummary:
     out_of_scope_fixtures: list[int] = field(default_factory=list)
     dry_run: bool = False
     reconstruction: list[str] = field(default_factory=list)
+    snapshot_status: str = ""
 
     def format(self) -> str:
         lines = [f"Season {self.season_id}, current round {self.current_round_id}" + (" (dry run, nothing written)" if self.dry_run else "")]
@@ -90,6 +97,8 @@ class SyncSummary:
             lines.append(f"  players no longer in pool: {self.players_left_pool}")
             if self.out_of_scope_fixtures:
                 lines.append(f"  kept reconstructed rows of fixtures no longer completed: {self.out_of_scope_fixtures}")
+        if self.snapshot_status:
+            lines.append(f"  pool snapshot: {self.snapshot_status}")
         lines.extend(self.reconstruction)
         return "\n".join(lines)
 
@@ -98,8 +107,10 @@ def fetch_season_data(
     source: FantasyDataService,
     max_detail_requests: int = DEFAULT_MAX_DETAIL_REQUESTS,
     detail_delay: float = DETAIL_REQUEST_DELAY_SECONDS,
+    clock: Callable[[], datetime] = now_utc,
 ) -> SeasonData:
     players = source.players()
+    pool_fetched_at = clock()
     games = source.completed_games()
     rec = reconstruct(games, players)
     # Official per-match data only where reconstruction and official season data disagree.
@@ -121,6 +132,7 @@ def fetch_season_data(
         reconstruction=rec,
         official_details=details,
         details_not_fetched=conflicts[max_detail_requests:],
+        pool_fetched_at=pool_fetched_at,
     )
 
 
@@ -226,7 +238,8 @@ def _add(a: WriteCounts, b: WriteCounts) -> WriteCounts:
     return WriteCounts(inserted=a.inserted + b.inserted, updated=a.updated + b.updated)
 
 
-async def write_season_data(repo: FantasyRepository, data: SeasonData, synced_at: datetime) -> SyncSummary:
+async def write_season_data(repo: FantasyRepository, data: SeasonData, synced_at: datetime,
+                            clock: Callable[[], datetime] = now_utc) -> SyncSummary:
     season_id = data.season.id
     current_round = data.season.current_round_id
     rec = data.reconstruction
@@ -280,29 +293,8 @@ async def write_season_data(repo: FantasyRepository, data: SeasonData, synced_at
     written["player_match_stats"] = _add(official_match_counts, reconstructed_matches)
     written["player_round_stats"] = _add(official_rounds, reconstructed_rounds)
 
-    # Price/availability/points state as last observed while `round_id` was Sport5's current round;
-    # one document per player per round, so earlier rounds' snapshots are kept for backtesting.
-    written["player_snapshots"] = await repo.upsert(
-        "player_snapshots",
-        [
-            {
-                "season_id": season_id,
-                "round_id": current_round,
-                "player_id": p.id,
-                "team_id": p.team_id,
-                "position_code": p.position_code,
-                "price": p.price,
-                "injured_status_code": p.injured_status_code,
-                "expelled_status_code": p.expelled_status_code,
-                "missing_status_code": p.missing_status_code,
-                "official_points": p.official_points,
-            }
-            for p in data.players
-        ],
-        ("season_id", "round_id", "player_id"),
-        synced_at,
-        on_insert={"first_synced_at": synced_at},
-    )
+    # Pool snapshot of the current round: append-only and only before that round's transfer deadline.
+    written["player_snapshots"], summary.snapshot_status = await write_pool_snapshot(repo, data, synced_at, clock)
     written["seasons"] = await repo.upsert("seasons", [season_document(data.season)], ("id",), synced_at)
     return summary
 
@@ -313,10 +305,83 @@ async def sync(
     synced_at: datetime,
     max_detail_requests: int = DEFAULT_MAX_DETAIL_REQUESTS,
     detail_delay: float = DETAIL_REQUEST_DELAY_SECONDS,
+    clock: Callable[[], datetime] = now_utc,
 ) -> SyncSummary:
     """Fetch, validate and (unless repo is None: dry run) write the current season."""
-    data = fetch_season_data(source, max_detail_requests, detail_delay)
+    data = fetch_season_data(source, max_detail_requests, detail_delay, clock)
     validate(data)
     if repo is None:
-        return _summary(data, dry_run=True)
-    return await write_season_data(repo, data, synced_at)
+        summary = _summary(data, dry_run=True)
+        summary.snapshot_status = snapshot_plan(data, clock)[1] + " (dry run, nothing written)"
+        return summary
+    return await write_season_data(repo, data, synced_at, clock)
+
+
+# --- pool snapshots ---------------------------------------------------------------------------
+
+SNAPSHOT_KEY = ("season_id", "round_id", "player_id")
+POOL_FIELDS = ("team_id", "position_code", "price", "injured_status_code", "expelled_status_code",
+               "missing_status_code", "official_points")
+
+
+def pool_rows(players: list[Player]) -> list[dict]:
+    return sorted(({"player_id": p.id, **{f: getattr(p, f) for f in POOL_FIELDS}} for p in players),
+                  key=lambda r: r["player_id"])
+
+
+def snapshot_plan(data: SeasonData, clock: Callable[[], datetime]) -> tuple[RoundDeadline | None, str]:
+    """(deadline, message); deadline is None when the snapshot must not be written."""
+    try:
+        deadline = season_round_deadline(data.season, data.fixtures)
+        now = clock()
+        if deadline.passed(now):
+            return None, (f"skipped: round {deadline.round_id} deadline {deadline.deadline.isoformat()} has passed "
+                          f"(now {now.isoformat()}); stored snapshots unchanged")
+        if data.pool_fetched_at is None or data.pool_fetched_at >= deadline.deadline:
+            return None, "skipped: the pool was not fetched before the deadline; stored snapshots unchanged"
+    except DeadlineUnverifiable as exc:
+        return None, f"skipped: deadline cannot be verified ({exc}); stored snapshots unchanged"
+    return deadline, f"round {deadline.round_id} deadline {deadline.deadline.isoformat()} not passed: capture allowed"
+
+
+async def write_pool_snapshot(repo: FantasyRepository, data: SeasonData, synced_at: datetime,
+                              clock: Callable[[], datetime] = now_utc) -> tuple[WriteCounts, str]:
+    """Append an immutable pool capture and add (never change) per-player snapshot rows.
+
+    - `pool_captures`: one new document per sync before the deadline (capture time = when the pool was
+      fetched, processing time = when it was written), with a SHA-256 of its rows. Never updated.
+    - `player_snapshots`: rows are inserted only for players without a row for this round; existing rows,
+      including their `first_synced_at`, are never modified. Later captures live in `pool_captures`.
+    - Nothing is written once the round's transfer deadline has passed or cannot be verified; the check
+      is repeated immediately before each write, so a slow or retried sync cannot cross the deadline.
+    """
+    deadline, status = snapshot_plan(data, clock)
+    if deadline is None:
+        return WriteCounts(), status
+    season_id, round_id = data.season.id, data.season.current_round_id
+    rows = pool_rows(data.players)
+    rows_sha = canonical_sha256(rows)
+    captured = data.pool_fetched_at
+    capture_id = sha256_hex(f"{season_id}:{round_id}:{captured.isoformat()}:{rows_sha}")[:32]
+    capture = {
+        "capture_id": capture_id, "season_id": season_id, "round_id": round_id,
+        "captured_at": captured, "captured_at_local": captured.astimezone(deadline.deadline.tzinfo).isoformat(),
+        "deadline": deadline.deadline.astimezone(captured.tzinfo), "deadline_local": deadline.deadline.isoformat(),
+        "first_kickoff_local": deadline.first_kickoff.isoformat(), "time_zone": str(deadline.deadline.tzinfo),
+        "source": {"pool": "Sport5 Players/GetTeamsAndPlayers", "round": "Sport5 Leagues/Get"},
+        "player_count": len(rows), "rows_sha256": rows_sha, "players": rows,
+        "sync_started_at": synced_at, "written_at": clock(),
+    }
+    if deadline.passed(clock()):
+        return WriteCounts(), "skipped: deadline passed during the sync; nothing written"
+    stored = await repo.insert_capture(capture)
+    if deadline.passed(clock()):
+        return WriteCounts(), f"capture {capture_id} stored; per-player rows skipped (deadline passed during the sync)"
+    counts = await repo.insert_missing("player_snapshots", [
+        {"season_id": season_id, "round_id": round_id, **r, "first_synced_at": synced_at, "synced_at": synced_at,
+         "captured_at": captured, "capture_id": capture_id}
+        for r in rows
+    ], SNAPSHOT_KEY)
+    return counts, (f"capture {capture_id} {'stored' if stored else 'already stored'} "
+                    f"({len(rows)} players, captured {capture['captured_at_local']}, deadline {deadline.deadline.isoformat()}); "
+                    f"{counts.inserted} new per-player rows, existing rows unchanged")

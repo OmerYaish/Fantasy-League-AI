@@ -13,6 +13,7 @@ from typing import Any, TypeVar
 
 from pydantic import BaseModel
 from pymongo import ASCENDING, DESCENDING, IndexModel, UpdateOne
+from pymongo.errors import BulkWriteError, DuplicateKeyError
 
 from app.models.fantasy import (
     Fixture,
@@ -92,6 +93,11 @@ INDEXES: dict[str, list[IndexModel]] = {
         IndexModel([("dataset_version", ASCENDING), ("season_id", ASCENDING), ("round_id", ASCENDING), ("player_id", ASCENDING)],
                    unique=True, name="version_season_round_player_unique"),
     ],
+    # Append-only pool captures: one document per capture, never updated or deleted.
+    "pool_captures": [
+        IndexModel([("capture_id", ASCENDING)], unique=True, name="capture_id_unique"),
+        IndexModel([("season_id", ASCENDING), ("round_id", ASCENDING), ("captured_at", ASCENDING)], name="season_round_captured"),
+    ],
     "backtest_runs": [IndexModel([("run_id", ASCENDING)], unique=True, name="run_id_unique")],
     "player_snapshots": [
         IndexModel(
@@ -152,6 +158,32 @@ class FantasyRepository:
             ops.append(UpdateOne({k: doc[k] for k in key}, update, upsert=True))
         result = await self._db[collection].bulk_write(ops, ordered=False)
         return WriteCounts(inserted=result.upserted_count, updated=result.matched_count)
+
+    async def insert_missing(self, collection: str, docs: list[dict[str, Any]], key: tuple[str, ...]) -> WriteCounts:
+        """Insert documents whose key does not exist yet; existing documents are never modified.
+
+        Uses `$setOnInsert` only, so a retry or a concurrent writer cannot change stored values. A unique-key
+        race between concurrent writers surfaces as duplicate-key errors, which mean "already stored".
+        """
+        if not docs:
+            return WriteCounts()
+        ops = [UpdateOne({k: d[k] for k in key}, {"$setOnInsert": d}, upsert=True) for d in docs]
+        try:
+            result = await self._db[collection].bulk_write(ops, ordered=False)
+        except BulkWriteError as exc:
+            errors = exc.details.get("writeErrors", [])
+            if any(e.get("code") != 11000 for e in errors):
+                raise
+            return WriteCounts(inserted=exc.details.get("nUpserted", 0), updated=0)
+        return WriteCounts(inserted=result.upserted_count, updated=0)
+
+    async def insert_capture(self, doc: dict[str, Any]) -> bool:
+        """Append one pool capture. Returns False if an identical capture id is already stored."""
+        try:
+            await self._db.pool_captures.insert_one(doc)
+        except DuplicateKeyError:
+            return False
+        return True
 
     async def mark_players_left_pool(self, season_id: int, synced_at: datetime) -> int:
         """Flag players missing from the latest pool instead of deleting them."""

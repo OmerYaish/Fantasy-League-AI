@@ -89,8 +89,8 @@ def league_round() -> dict[str, Any]:
         "id": CURRENT_ROUND,
         "seasonId": SEASON_ID,
         "roundIndex": 1,
-        "exchangeStartDate": "2026-10-22T11:00:00",
-        "exchangeEndDate": "2026-11-03T19:15:00",
+        "exchangeStartDate": "2026-10-05T11:00:00",
+        "exchangeEndDate": "2026-10-12T19:15:00",  # before the current round's first kickoff
         "nextExchangeStartDate": None,
         "nextExchangeEndDate": None,
         "availableSubstitutions": 3,
