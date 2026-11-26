@@ -202,15 +202,43 @@ python -m app.cli freeze-predictions --season-id 12 --round-index 5 --out ..\fre
 python -m app.cli evaluate-freeze ..\freezes\<freeze file> --expected-sha <payload_sha256>
 ```
 
+## Prospective Results
+
+These results come from predictions frozen before the Sport5 transfer deadline and scored after the
+matchday. They are a **separate evaluation group** from the historical backtests above, which use
+reconstructed/retrospective inputs and a different candidate population; the two must never be pooled.
+
+**Matchday 5 (round 289), strictly prospective** — freeze `payload_sha256`
+`74c96a09548b1c5ea5693c4161d5f24504ac2d3d8dedac5129efff9f567392fc`, 1,030 eligible players, all targets
+verified-rules. Common population of 797 players predicted by all four models; top-11 oracle = 120 points.
+
+| Model | MAE | RMSE | Spearman | Top-11 actual points (capture) |
+|---|---:|---:|---:|---:|
+| Weighted Average v1.1 | 1.303 | 2.107 | 0.453 | 27 (0.225) |
+| Gradient Boosting v4.0 | 1.324 | 2.098 | 0.417 | 30 (0.250) |
+| Two-stage Gradient Boosting | **1.291** | 2.037 | 0.489 | 36 (0.300) |
+| Event-Based v3.0 (strict) | 1.293 | **2.020** | **0.501** | **60 (0.500)** |
+
+- Strict Event-Based produced its first leakage-safe result (99.6% coverage from genuine pre-deadline
+  positions) and led on RMSE, ranking and every Top-K measure; Two-Stage Gradient Boosting is its
+  principal competitor (lowest MAE, second on ranking).
+- Plain Gradient Boosting ranked two players flagged injured before the deadline (Lamine Yamal, Harry
+  Kane) #1 and #3; neither played. Its training data contains no genuine pre-deadline availability flags.
+- Every model badly under-predicts unusually high scorers (6+ points: about −4.5 to −10).
+- One matchday is a single, correlated sample whose Top-K totals hinge on a few hauls: it cannot
+  establish model superiority. Comparison continues prospectively on matchdays 6–8.
+
+Full report: [Matchday 5 prospective evaluation](docs/prospective-evaluation-md5.md).
+
 ## Next Steps
 
-1. Perform detailed error analysis across all prediction models.
-2. Compare model recommendations and player rankings, not only MAE.
+1. Freeze the same four fixed models before the matchday 6, 7 and 8 transfer deadlines and evaluate
+   each round prospectively; do not retune models between rounds.
+2. Compare Event-Based and Two-Stage Gradient Boosting on accumulated Top-K capture, regret and
+   ranking across the prospective rounds, reported per round and in aggregate.
 3. Evaluate squad optimization when reliable budget and price snapshots are available.
-4. Capture valid pre-deadline Sport5 player snapshots for future matchdays.
-5. Run prospective evaluations of Event-Based and Gradient Boosting.
-6. Select the final prediction model using additional verified data.
-7. Integrate the selected model into the recommendation workflow.
+4. Select the final prediction model using the accumulated prospective evidence.
+5. Integrate the selected model into the recommendation workflow.
 
 ## Developer Setup
 
@@ -430,5 +458,7 @@ UEFA snapshots) and local tooling folders are git-ignored; never commit connecti
   strict/exploratory separation, diagnostics and measured ablations.
 - [Gradient Boosting report](docs/gradient-boosting-prediction.md): feature policy, model versions,
   fixed experiments, all quality groups, history/matchday breakdowns and recommendation.
+- [Matchday 5 prospective evaluation](docs/prospective-evaluation-md5.md): first strictly prospective,
+  frozen-prediction comparison of all four models, with provenance, recommendations and errors.
 - [Earlier roster/portrait audit](docs/step-12a1-audit-findings.md): historical investigation context,
   not a replacement for the current prediction status above.
