@@ -213,13 +213,33 @@ Measured findings:
 - The freeze artifact itself is stored locally (`freezes/`, not in Git) because it contains the full
   player-level data; its payload hash above identifies it.
 
-## 8. Known issue for later prospective rounds
+## 8. Training-data freshness for later prospective rounds (resolved)
 
-The freeze trains on the **stored pd_v1 targets**, and pd_v1 is deliberately not rebuilt. pd_v1 has no
-targets for matchday 5 (or later rounds), so a matchday-6 freeze would train WA, GB and Two-Stage on the
-same 27,570 targets as the matchday-5 freeze, without matchday-5 outcomes — although their features do
-include matchday-5 appearances, and Event-Based learns from per-fixture appearance history that
-already includes matchday 5. Verified read-only on 2026-11-26 with an in-memory matchday-6 trial
-(nothing written). This asymmetry should be resolved — for example by supplying in-memory-built
-targets for completed rounds missing from pd_v1, without modifying pd_v1 — and tested before the
-matchday-6 freeze, or else documented as a deliberate fixed-training-set protocol for all models.
+**Issue (found 2026-11-26):** the freeze trained on the stored pd_v1 targets, and pd_v1 is deliberately
+not rebuilt, so it ends at matchday 4. A matchday-6 freeze would have trained WA, GB and Two-Stage on
+the same 27,570 targets as the matchday-5 freeze, while their features already contained matchday-5
+appearances and Event-Based learned from per-fixture history that included matchday 5.
+
+**Fix:** `freeze-predictions` now adds, in memory only, every round that was fully completed before
+both the target round's cutoff and the prediction time but is missing from stored pd_v1 targets:
+
+- Its feature rows are rebuilt with the same pd_v1 builder **as of that round's own cutoff**, using the
+  round's latest append-only pool capture taken before that round's own deadline (otherwise only legacy
+  snapshot rows captured before its cutoff). No current price, position, injury flag or team record is
+  used. Snapshot timestamps are compared on the Sport5 (Israel) clock.
+- Its target rows come from the same builder with their original quality labels; missing targets are
+  never invented or set to zero; stored rows of the round are replaced, never duplicated.
+- Stored pd_v1 and the walk-forward backtests are unchanged; the models, their versions and
+  hyperparameters are unchanged. The freeze payload records the base pd_v1 fingerprint, the added
+  rounds, row counts, target-quality breakdown, snapshot provenance, the training cutoff and the
+  extended training fingerprint (additive fields; older freezes still load).
+
+**Validation (read-only matchday-6 trial, 2026-11-26):** matchday 5 contributed 1,633 feature rows and
+1,635 target rows (588 official, 1,047 no-appearance); training targets rose from 27,570 to 29,205.
+The rebuilt matchday-5 rows match, field for field, the features the original matchday-5 freeze used
+before its deadline (0 differences over its 1,030 eligible players; latest source 2026-11-04 22:00).
+Coverage is unchanged (WA 823, GB 1,036, Two-Stage 1,036, Event 1,032 of 1,036).
+
+**Effect on the evaluation protocol:** the matchday-5 freeze and its evaluation are unchanged. From
+matchday 6 on, each freeze automatically trains on all valid completed matchdays through the same fixed
+learning procedure; this changes the training data, not the algorithms.

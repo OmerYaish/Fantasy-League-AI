@@ -164,15 +164,23 @@ async def build_freeze(repo, season_id: int, round_index: int, model_names: Iter
     snapshot = await select_snapshot(repo, season_id, rnd["id"], deadline)
     if snapshot["captured_at"] >= deadline.deadline:
         raise FreezeError("the pool snapshot was not captured before the deadline")
+    now_local = to_sport5_naive(now)
+    bt = await load_backtest_inputs(repo)  # stored pd_v1: the historical base
+    base_fingerprint = input_fingerprint(bt)
+    target_cutoff = min(f["kickoff"] for f in ds_inputs.fixtures
+                        if (f["season_id"], f["round_id"]) == (season_id, rnd["id"]) and f.get("kickoff") is not None)
+    missing = completed_rounds_missing_targets(ds_inputs, bt, (season_id, rnd["id"]), min(target_cutoff, now_local))
+    normalize_snapshot_times(ds_inputs)
+    extension_snapshots = await use_round_captures(repo, ds_inputs, missing)
     ds_inputs.pool_snapshots = [s for s in ds_inputs.pool_snapshots if (s["season_id"], s["round_id"]) != (season_id, rnd["id"])]
     ds_inputs.pool_snapshots += snapshot_rows_for_builder(snapshot, season_id, rnd["id"])
-    built_at = to_sport5_naive(now)
-    build = build_dataset(ds_inputs, built_at)  # in memory; raises on any source at or after the cutoff
+    build = build_dataset(ds_inputs, now_local)  # in memory; raises on any source at or after a round's cutoff
     target_rows = [r for r in build.features if (r["season_id"], r["round_id"]) == (season_id, rnd["id"])]
     if not target_rows:
         raise FreezeError("no candidate rows for the round")
 
-    bt = await load_backtest_inputs(repo)
+    extension = extend_training(bt, build, missing, target_cutoff)
+    extension["snapshots"] = extension_snapshots
     bt.features = [f for f in bt.features if (f["season_id"], f["round_id"]) != (season_id, rnd["id"])] + target_rows
     mds = _matchdays(bt)
     md = next(m for m in mds if (m.ref.season_id, m.ref.round_id) == (season_id, rnd["id"]))
@@ -182,7 +190,6 @@ async def build_freeze(repo, season_id: int, round_index: int, model_names: Iter
     eligible, excluded_counts = _eligible(md.features, bt.duplicate_identities)
     training = _training(mds, md, bt)
     check_training(training, md.ref)
-    now_local = to_sport5_naive(now)
     late = [m for m in training.matchdays if m.last_kickoff + RESULT_DELAY > now_local]
     if late:
         raise FreezeError(f"training matchdays not completed at prediction time: {late[:2]}")
@@ -232,7 +239,11 @@ async def build_freeze(repo, season_id: int, round_index: int, model_names: Iter
         "predicted_at": now.astimezone(zone).isoformat(),
         "dataset": {"version": bt.dataset_version, "target_features": "built in memory with the pd_v1 builder; stored pd_v1 not modified",
                     "training_matchdays": [[m.season_id, m.round_index] for m in training.matchdays],
-                    "training_targets": len(training.targets), "training_features": len(training.features)},
+                    "training_targets": len(training.targets), "training_features": len(training.features),
+                    "base_dataset_fingerprint": base_fingerprint,
+                    "training_extension": extension,
+                    "training_cutoff": md.ref.cutoff_at.replace(tzinfo=sport5_zone()).isoformat(),
+                    "training_input_fingerprint": input_fingerprint(bt)},
         "snapshot": {"kind": snapshot["kind"], "id": snapshot["id"], "captured_at": snapshot["captured_at"].isoformat(),
                      "captured_at_local": snapshot["captured_at"].astimezone(zone).isoformat(),
                      "rows_sha256": snapshot["rows_sha256"], "rows": snapshot["rows"]},
@@ -261,6 +272,86 @@ async def build_freeze(repo, season_id: int, round_index: int, model_names: Iter
         "outputs_sha256": canonical_sha256({n: m["predictions_sha256"] for n, m in models.items()}),
     }
     return _jsonable(payload)
+
+
+# --- training freshness ---------------------------------------------------------------------------
+
+
+def normalize_snapshot_times(ds_inputs) -> None:
+    """Stored snapshot timestamps are naive UTC (MongoDB); the builder compares them with naive Sport5
+    (Israel) kickoffs, so they are converted to Sport5 local time first (in memory only)."""
+    converted = []
+    for s in ds_inputs.pool_snapshots:
+        ts = s.get("first_synced_at")
+        converted.append({**s, "first_synced_at": to_sport5_naive(from_mongo_utc(ts)) if isinstance(ts, datetime) else ts})
+    ds_inputs.pool_snapshots = converted
+
+
+def completed_rounds_missing_targets(ds_inputs, base, target: tuple[int, int], completed_by: datetime) -> list[tuple[int, int]]:
+    """Rounds whose every fixture finished (last kickoff + result delay) by `completed_by` (the target
+    round's cutoff or the prediction time, whichever is earlier) and that have no stored target rows."""
+    stored = {(t["season_id"], t["round_id"]) for t in base.targets}
+    by_round: dict[tuple[int, int], list[dict]] = {}
+    for f in ds_inputs.fixtures:
+        by_round.setdefault((f["season_id"], f["round_id"]), []).append(f)
+    missing = []
+    for key, fixtures in sorted(by_round.items()):
+        if key == target or key in stored:
+            continue
+        if not all(f.get("is_finished") and f.get("kickoff") is not None for f in fixtures):
+            continue
+        if max(f["kickoff"] for f in fixtures) + RESULT_DELAY <= completed_by:
+            missing.append(key)
+    return missing
+
+
+async def use_round_captures(repo, ds_inputs, rounds: list[tuple[int, int]]) -> dict:
+    """For each extension round, use its latest valid append-only capture taken before that round's own
+    recorded deadline (the snapshot a freeze of that round used); otherwise keep the legacy rows, which
+    the builder accepts only when captured before the round's cutoff. Nothing current is substituted."""
+    used = {}
+    for season_id, round_id in rounds:
+        captures = await repo.documents("pool_captures", {"season_id": season_id, "round_id": round_id})
+        valid = [c for c in captures
+                 if from_mongo_utc(c["captured_at"]) < from_mongo_utc(c["deadline"]) and canonical_sha256(c["players"]) == c["rows_sha256"]]
+        if not valid:
+            used[f"{season_id}:{round_id}"] = {"kind": "legacy_player_snapshots_before_round_cutoff"}
+            continue
+        c = max(valid, key=lambda x: (x["captured_at"], x["capture_id"]))
+        snap = {"captured_at": from_mongo_utc(c["captured_at"]), "rows": c["players"]}
+        ds_inputs.pool_snapshots = [s for s in ds_inputs.pool_snapshots if (s["season_id"], s["round_id"]) != (season_id, round_id)]
+        ds_inputs.pool_snapshots += snapshot_rows_for_builder(snap, season_id, round_id)
+        used[f"{season_id}:{round_id}"] = {"kind": "pool_capture", "id": c["capture_id"], "rows_sha256": c["rows_sha256"],
+                                          "captured_at": snap["captured_at"].isoformat()}
+    return used
+
+
+def extend_training(base, build, rounds: list[tuple[int, int]], target_cutoff: datetime) -> dict:
+    """Replace, in memory, the stored rows of `rounds` by the builder's rows for them (features built as of
+    each round's own cutoff, targets with their quality labels). Stored pd_v1 is not modified."""
+    keys = set(rounds)
+    features = [r for r in build.features if (r["season_id"], r["round_id"]) in keys]
+    targets = [t for t in build.targets if (t["season_id"], t["round_id"]) in keys]
+    for r in features:
+        src = r.get("max_source_kickoff")
+        if r["cutoff_at"] >= target_cutoff or (src is not None and src >= r["cutoff_at"]):
+            raise FreezeError(f"extension feature row {row_key(r)} is not strictly before its own cutoff")
+    for collection in (features, targets):
+        if len({row_key(x) for x in collection}) != len(collection):
+            raise FreezeError("duplicate rows in the training extension")
+    built_rounds = {(t["season_id"], t["round_id"]) for t in targets}
+    if keys - built_rounds:
+        raise FreezeError(f"completed rounds without any built target rows: {sorted(keys - built_rounds)}")
+    base.features = [f for f in base.features if (f["season_id"], f["round_id"]) not in keys] + features
+    base.targets = [t for t in base.targets if (t["season_id"], t["round_id"]) not in keys] + targets
+    return {
+        "policy": "completed rounds missing from stored pd_v1 are built in memory with the pd_v1 builder at their own cutoffs",
+        "matchdays": [[s, next(t["round_index"] for t in targets if (t["season_id"], t["round_id"]) == (s, r))] for s, r in rounds],
+        "round_ids": [[s, r] for s, r in rounds],
+        "feature_rows": len(features), "target_rows": len(targets),
+        "target_quality": dict(sorted(Counter(t["target_quality"] for t in targets).items())),
+        "rows_sha256": canonical_sha256(sorted([[*row_key(t), t["target_quality"], t["target_points"]] for t in targets])) if targets else None,
+    }
 
 
 def write_freeze(payload: dict, out_dir: Path, allow_additional: bool = False) -> dict:

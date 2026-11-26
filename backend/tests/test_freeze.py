@@ -56,7 +56,7 @@ def snapshot_row(pid, team, **extra):
             "expelled_status_code": 0, "missing_status_code": 0, "official_points": 0, **extra}
 
 
-def make_db(capture_at=None, legacy_at=None):
+def make_db(capture_at=None, legacy_at=None, stored_feature_rounds=(R1, R2), stored_target_rounds=(R1, R2)):
     db = FakeDatabase()
     db.seasons.docs.append({"_id": 1, "id": S, "is_current": True})
     for i, (rid, k) in enumerate(((R1, K1), (R2, K2), (R3, K3)), start=1):
@@ -93,9 +93,9 @@ def make_db(capture_at=None, legacy_at=None):
                                       "players": rows, "rows_sha256": canonical_sha256(rows)})
     # Stored pd_v1 for the completed rounds (as the dataset command would have written it).
     build = run(_build(db))
-    for i, r in enumerate(x for x in build.features if x["round_id"] in (R1, R2)):
+    for i, r in enumerate(x for x in build.features if x["round_id"] in stored_feature_rounds):
         db.prediction_features.docs.append({"_id": i + 1, **r})
-    for i, t in enumerate(x for x in build.targets if x["round_id"] in (R1, R2)):
+    for i, t in enumerate(x for x in build.targets if x["round_id"] in stored_target_rounds):
         db.prediction_targets.docs.append({"_id": i + 1, **t})
     return db
 

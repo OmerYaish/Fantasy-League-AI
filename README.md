@@ -194,6 +194,10 @@ cannot be verified blocks the protected operation.
   logic, runs the fixed registered models (`wa_uefa_v1_1`, `gb_v4`, `gb_v4_two_stage`, strict
   `event_v3`; exploratory models are refused) and writes a new canonical JSON file plus a ledger line.
   Record its **`payload_sha256`** externally before the deadline.
+- Training freshness: rounds completed before the freeze but missing from stored pd_v1 are rebuilt in
+  memory as of their own cutoffs (features from their own pre-deadline captures, targets with their
+  quality labels) and added to training; pd_v1 itself is never rewritten. The payload records the
+  base and extended training fingerprints and every added round.
 - `evaluate-freeze` verifies the hashes and versions, waits for the completed matchday, and scores
   the frozen predictions (no model is re-run) on the frozen population.
 
