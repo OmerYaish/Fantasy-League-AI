@@ -29,7 +29,7 @@ function PlayerRow({
   return (
     <li className={`flex items-center gap-3 px-3 py-2 transition-colors [contain-intrinsic-size:auto_57px] [content-visibility:auto] ${inSquad ? "bg-royal-900/60" : "hover:bg-ink-850"}`}>
       <button type="button" onClick={onDetails} className="flex min-w-0 flex-1 items-center gap-3 text-start" aria-label={`פרטי ${player.name ?? ""}`}>
-        <PlayerPortrait src={player.image_url} clubLogo={club?.logo_url} size={40} framed={false} />
+        <PlayerPortrait src={player.image_url} portrait={player.portrait_url} clubLogo={club?.logo_url} size={40} framed={false} />
         <span className="min-w-0">
           <span className="block truncate font-bold">{player.name ?? "—"}</span>
           <span className="flex items-center gap-1.5 truncate text-xs text-ink-300">

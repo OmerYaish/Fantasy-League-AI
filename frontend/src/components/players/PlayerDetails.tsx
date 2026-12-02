@@ -65,7 +65,7 @@ export default function PlayerDetails({
       {player && (
         <div className="relative flex items-end gap-4 band px-5 pb-5 pt-8">
           <div className="relative">
-            <PlayerPortrait src={player.image_url} clubLogo={clubs.get(player.team_id)?.logo_url} size={96} />
+            <PlayerPortrait src={player.image_url} portrait={player.portrait_url} clubLogo={clubs.get(player.team_id)?.logo_url} size={96} />
           </div>
           <div className="relative min-w-0 pb-1">
             <h2 className="display mt-2 text-xl [overflow-wrap:anywhere]">{player.name ?? "—"}</h2>

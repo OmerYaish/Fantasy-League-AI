@@ -7,7 +7,7 @@ Sport5 datetimes carry no timezone and are passed through unchanged.
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Literal
+from typing import ClassVar, Literal
 
 from pydantic import BaseModel
 
@@ -160,6 +160,8 @@ class PlayerSeasonStats(BaseModel):
 
 
 class Player(BaseModel):
+    NOT_STORED: ClassVar[frozenset[str]] = frozenset({"portrait_url"})  # API-only fields, left out of MongoDB documents
+
     id: int
     team_id: int
     name: str | None
@@ -168,6 +170,9 @@ class Player(BaseModel):
     price: float | None
     shirt_number: int | None
     image_url: str | None
+    # Local-only UEFA portrait for a verified player match (see app.services.portraits); None otherwise.
+    # Never stored with the player: it is attached by the API from a separate mapping file.
+    portrait_url: str | None = None
     # Raw Sport5 availability codes; their meanings are not documented, so they are not interpreted.
     injured_status_code: int | None
     expelled_status_code: int | None

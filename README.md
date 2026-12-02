@@ -390,6 +390,21 @@ The [registry](backend/app/prediction/registry.py) also retains legacy Algorithm
 framework dummies and isolated experiments. Use the reference names above for current comparisons;
 retrospective Event-Based requires the dedicated commands' explicit opt-in.
 
+Player portraits from UEFA Fantasy (**local, personal use only**). UEFA's General Terms & Conditions
+(§6.2) allow its content only for personal viewing on UEFA's own platforms and forbid compiling it into a
+database, scraping it or framing it, so this is an opt-in local prototype: it stores no images, only a
+mapping from Sport5 player ids to UEFA's own portrait URLs in `backend/data/uefa/player_portraits/`
+(git-ignored), and the browser loads the photos from UEFA's CDN. Do not deploy, publish or commit it.
+Players are matched club by club (the curated club mapping above) on a Hebrew/Latin phonetic name match,
+corroborated by season minutes, goals and assists and by position; uncertain players get no portrait and
+keep the Sport5 photo, then the silhouette. `--check-images` checks each matched URL (one small request
+every 0.5 s) so missing and low-resolution portraits are left out:
+
+```powershell
+python -m app.cli sync-portraits --dry-run          # match and report only
+python -m app.cli sync-portraits --check-images     # write the local mapping
+```
+
 Check reconstruction against Sport5 (read-only; 3 list requests plus a small per-player sample):
 
 ```powershell
@@ -404,7 +419,7 @@ Served from MongoDB only (no live Sport5 fallback):
 | --- | --- |
 | `GET /api/seasons/current` | Most recently synced season, squad rules, rounds, transfer window |
 | `GET /api/teams` | Teams |
-| `GET /api/players?team_id=&position=GK\|DEF\|MID\|FWD` | Players in the current pool with prices, positions and official season points |
+| `GET /api/players?team_id=&position=GK\|DEF\|MID\|FWD` | Players in the current pool with prices, positions and official season points (plus `portrait_url` when the local UEFA portrait mapping exists) |
 | `GET /api/players/{player_id}` | Player with synced per-round official points and upcoming fixtures |
 | `GET /api/fixtures?round_id=&team_id=&upcoming=` | Fixtures and results |
 | `GET /api/fixtures/{fixture_id}` | One fixture with per-player lineups, minutes and points (`404` if unknown) |
@@ -442,6 +457,7 @@ npm run build
 | `SPORT5_LEAGUE_ID`, `SPORT5_SEASON_ID` | `backend/.env` | `5` (Champions League); season follows the league's current season unless set |
 | `MONGODB_URI` | `backend/.env` | unset (required for data endpoints and sync) |
 | `MONGODB_DATABASE`, `MONGODB_TIMEOUT_MS` | `backend/.env` | `fantasy_league`, `5000` |
+| `UEFA_PORTRAITS_ENABLED`, `UEFA_PORTRAITS_DIR` | `backend/.env` | `true`, `backend/data/uefa/player_portraits` (portraits appear only after `sync-portraits`) |
 | `NEXT_PUBLIC_API_BASE_URL` | `frontend/.env.local` | `http://localhost:8000` |
 
 `NEXT_PUBLIC_*` values are inlined at build time; rebuild the frontend after changing them.

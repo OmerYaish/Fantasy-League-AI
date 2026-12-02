@@ -16,6 +16,9 @@
                                       score a freeze after its matchday (read-only)
     python -m app.cli sync-uefa [--snapshot PATH] [--dry-run]
                                       import UEFA ten-season club coefficients for the current Sport5 teams
+    python -m app.cli sync-portraits [--snapshot PATH] [--check-images] [--dry-run]
+                                      match UEFA Fantasy players to Sport5 players and write the local-only
+                                      portrait mapping (image URLs only) under the git-ignored backend/data/
 """
 from __future__ import annotations
 
@@ -26,6 +29,7 @@ import sys
 from datetime import UTC, datetime
 from pathlib import Path
 
+import httpx
 from pymongo.errors import PyMongoError
 
 from app.core.config import settings
@@ -50,6 +54,7 @@ from app.services.uefa_strength import (
     load_ranking_snapshots,
     sync_uefa_history,
 )
+from app.services.portrait_sync import PortraitSyncSummary, UefaSource, build_portrait_mapping, write_mapping
 from app.services.uefa_sync import UefaSyncError, sync_uefa
 from app.prediction.backtest import (
     BacktestIntegrityError,
@@ -226,6 +231,36 @@ async def run_sync_uefa(snapshot_path: Path, dry_run: bool) -> int:
         if mongo is not None:
             await mongo.close()
     print(summary.format())
+    return 0
+
+
+def run_sync_portraits(snapshot_path: Path, check_images: bool, dry_run: bool) -> int:
+    client = Sport5Client(settings.sport5_api_base_url, settings.sport5_timeout_seconds)
+    source = FantasyDataService(client, settings.sport5_league_id, settings.sport5_season_id)
+    http = httpx.Client(timeout=30.0, headers={"User-Agent": "fantasy-league-local/1.0"}, follow_redirects=True)
+
+    def progress(done: int, total: int) -> None:
+        if done % 100 == 0 or done == total:
+            print(f"  checked {done}/{total} portraits", file=sys.stderr)
+
+    try:
+        snapshot = load_snapshot(snapshot_path)
+        document = build_portrait_mapping(source.players(), source.teams(), snapshot, source.current_season_id(),
+                                          UefaSource(http), check_images, progress)
+    except (UefaSnapshotError, ValueError, KeyError) as exc:
+        print(f"Portrait sync aborted, nothing written: {exc}", file=sys.stderr)
+        return 1
+    except Sport5Error as exc:
+        print(f"Portrait sync aborted, nothing written: Sport5 request failed: {exc}", file=sys.stderr)
+        return 1
+    except httpx.HTTPError as exc:
+        print(f"Portrait sync aborted, nothing written: UEFA request failed: {exc}", file=sys.stderr)
+        return 1
+    finally:
+        client.close()
+        http.close()
+    path = None if dry_run else write_mapping(document, settings.uefa_portraits_dir)
+    print(PortraitSyncSummary(document, path).format())
     return 0
 
 
@@ -427,6 +462,11 @@ def main(argv: list[str] | None = None) -> int:
     uefa_parser = commands.add_parser("sync-uefa", help="import UEFA ten-season club coefficients into MongoDB")
     uefa_parser.add_argument("--snapshot", type=Path, default=DEFAULT_UEFA_SNAPSHOT, help="captured UEFA ranking snapshot (JSON)")
     uefa_parser.add_argument("--dry-run", action="store_true", help="match and report without writing")
+    portraits_parser = commands.add_parser(
+        "sync-portraits", help="match UEFA Fantasy players to Sport5 players and write the local portrait mapping")
+    portraits_parser.add_argument("--snapshot", type=Path, default=DEFAULT_UEFA_SNAPSHOT, help="captured UEFA ranking snapshot (club mapping)")
+    portraits_parser.add_argument("--check-images", action="store_true", help="check each matched portrait URL (one small request every 0.5 s)")
+    portraits_parser.add_argument("--dry-run", action="store_true", help="match and report without writing the mapping file")
     uefa_history_parser = commands.add_parser(
         "sync-uefa-history", help="store captured UEFA rankings and build pre-season club strength for every synced season"
     )
@@ -484,6 +524,8 @@ def main(argv: list[str] | None = None) -> int:
         return asyncio.run(run_dataset(args.write, args.season_id, args.round_index, args.limit))
     if args.command == "sync-uefa-history":
         return asyncio.run(run_sync_uefa_history(args.dir, args.dry_run))
+    if args.command == "sync-portraits":
+        return run_sync_portraits(args.snapshot, args.check_images, args.dry_run)
     if args.command == "sync-uefa":
         return asyncio.run(run_sync_uefa(args.snapshot, args.dry_run))
     if args.command == "sync-history":

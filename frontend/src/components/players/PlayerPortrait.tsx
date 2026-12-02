@@ -1,22 +1,28 @@
 "use client";
 
-import { useState } from "react";
+import { useState, type SyntheticEvent } from "react";
+
+import { isLowResStudio, photoSources, type Photo } from "@/lib/portraits";
 
 /**
- * Passport-framed portrait (5:6). Sport5's photos are small (mostly 93×89 transparent cut-outs), so
- * they sit anchored to the top of the frame, covered but never stretched; players without a real photo
- * get a neutral silhouette, never a made-up face.
+ * Passport-framed portrait (5:6). Two kinds of photo reach it: Sport5's small (mostly 93×89) transparent
+ * cut-outs, and — locally, when the UEFA portrait mapping exists — UEFA's 324×324 studio photos on a
+ * white ground. The UEFA photo is tried first; if it fails to load or turns out low-resolution, the Sport5
+ * photo is used, and players with neither get a neutral silhouette, never a made-up face.
  */
 
-// Sport5 sends its site root as the image of players who have no photo.
-export function hasPhoto(url: string | null | undefined): url is string {
-  if (!url) return false;
-  try {
-    const { pathname } = new URL(url);
-    return /\.(png|jpe?g|gif|webp)$/i.test(pathname);
-  } catch {
-    return false;
-  }
+/** The first photo that loads; moves on when one fails or a studio photo proves too small. */
+function usePhoto(sources: Photo[]) {
+  const key = sources.map((s) => s.url).join("|");
+  const [state, setState] = useState({ key, index: 0 });
+  const index = state.key === key ? state.index : 0;
+  const skip = () => setState({ key, index: index + 1 });
+  const photo = sources[index] ?? null;
+  const onLoad = (e: SyntheticEvent<HTMLImageElement>) => {
+    const img = e.currentTarget;
+    if (isLowResStudio(photo, img.naturalWidth, img.naturalHeight)) skip();
+  };
+  return { photo, onError: skip, onLoad };
 }
 
 function Silhouette() {
@@ -63,26 +69,29 @@ function StandingSilhouette() {
 
 export default function PlayerPortrait({
   src,
+  portrait,
   clubLogo,
   size,
   framed = true,
   bare = false,
 }: {
+  /** Sport5's photo (transparent cut-out). */
   src: string | null;
+  /** Local-only UEFA studio portrait, preferred when it loads at a usable size. */
+  portrait?: string | null;
   clubLogo?: string | null;
   /** Frame width in px; omit to fill the parent's width. Height follows the 5:6 passport ratio. */
   size?: number;
   /** Hairline frame (on by default). */
   framed?: boolean;
   /**
-   * On the pitch: no frame and no backing behind the photo. The photo fills the 5:6 box from the top and
-   * its lower edge fades into the turf, so cut-outs and the few photos with their own background both
-   * sit on the pitch instead of in a box; a soft shadow grounds them.
+   * On the pitch: a cut-out fills the 5:6 box from the top with its lower edge faded into the turf; a
+   * studio photo, which has its own white ground, stands as a 6px-rounded portrait tile instead. Both
+   * get a soft ground shadow.
    */
   bare?: boolean;
 }) {
-  const [failed, setFailed] = useState(false);
-  const photo = hasPhoto(src) && !failed ? src : null;
+  const { photo, onError, onLoad } = usePhoto(photoSources(portrait, src));
   const badge = size ? Math.max(14, Math.round(size * 0.34)) : 18;
 
   if (bare) {
@@ -90,14 +99,28 @@ export default function PlayerPortrait({
       <div className="relative shrink-0" style={size ? { width: size } : { width: "100%" }}>
         <span aria-hidden className="absolute inset-x-[8%] bottom-[-6%] h-[18%] rounded-[50%] bg-black/55 blur-[6px]" />
         <div className="relative aspect-[5/6] w-full">
-          {photo ? (
+          {photo?.kind === "studio" ? (
+            // UEFA studio photo (local use only): a portrait tile, since its white ground cannot fade into the grass.
+            // eslint-disable-next-line @next/next/no-img-element
+            <img
+              key={photo.url}
+              src={photo.url}
+              alt=""
+              loading="lazy"
+              decoding="async"
+              onError={onError}
+              onLoad={onLoad}
+              className="h-full w-full rounded-[6px] object-cover object-top ring-1 ring-white/30"
+            />
+          ) : photo ? (
             // Sport5-hosted transparent cut-out, shown as delivered and anchored to the bottom.
             // eslint-disable-next-line @next/next/no-img-element
             <img
-              src={photo}
+              key={photo.url}
+              src={photo.url}
               alt=""
               loading="lazy"
-              onError={() => setFailed(true)}
+              onError={onError}
               className="h-full w-full object-cover object-top [mask-image:radial-gradient(ellipse_62%_78%_at_50%_38%,#000_58%,transparent_100%)]"
             />
           ) : (
@@ -118,9 +141,18 @@ export default function PlayerPortrait({
         style={{ backgroundImage: "linear-gradient(to bottom, #2b4a9c, #12245a)" }}
       >
         {photo ? (
-          // Sport5-hosted; shown as delivered, anchored to the top.
+          // UEFA studio photo or Sport5 cut-out, anchored to the top.
           // eslint-disable-next-line @next/next/no-img-element
-          <img src={photo} alt="" loading="lazy" onError={() => setFailed(true)} className="h-full w-full object-cover object-top" />
+          <img
+            key={photo.url}
+            src={photo.url}
+            alt=""
+            loading="lazy"
+            decoding="async"
+            onError={onError}
+            onLoad={onLoad}
+            className="h-full w-full object-cover object-top"
+          />
         ) : (
           <div className="flex h-full w-full items-end justify-center pt-[18%]">
             <Silhouette />

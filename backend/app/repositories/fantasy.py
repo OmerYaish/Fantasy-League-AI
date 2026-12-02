@@ -116,8 +116,11 @@ class WriteCounts:
 
 
 def to_document(model: BaseModel, **extra: Any) -> dict[str, Any]:
-    """Datetimes stay native BSON dates. Sport5's are naive and round-trip unchanged (tz_aware=False)."""
-    return {**model.model_dump(), **extra}
+    """Datetimes stay native BSON dates. Sport5's are naive and round-trip unchanged (tz_aware=False).
+
+    Fields a model lists in `NOT_STORED` (attached by the API at read time) are left out.
+    """
+    return {**model.model_dump(exclude=set(getattr(type(model), "NOT_STORED", ()))), **extra}
 
 
 def season_document(season: Season) -> dict[str, Any]:

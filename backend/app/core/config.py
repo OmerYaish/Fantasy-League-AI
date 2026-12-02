@@ -24,5 +24,9 @@ class Settings(BaseSettings):
     mongodb_database: str = "fantasy_league"
     mongodb_timeout_ms: int = 5000
 
+    # Local-only UEFA portraits (python -m app.cli sync-portraits); served only when the mapping file exists.
+    uefa_portraits_enabled: bool = True
+    uefa_portraits_dir: Path = Path(__file__).resolve().parents[2] / "data" / "uefa" / "player_portraits"
+
 
 settings = Settings()

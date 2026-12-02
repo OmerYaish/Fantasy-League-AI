@@ -49,7 +49,7 @@ export default function PlayerCard({
         aria-label={`${player.name ?? ""}${club?.name ? `, ${club.name}` : ""}${roleLabel ? `, ${roleLabel}` : ""}, ${points === null ? "אין נקודות" : `${points} נקודות`}`}
       >
         <div className="relative w-[80%] transition-transform duration-200 ease-out group-hover:-translate-y-0.5">
-          <PlayerPortrait src={player.image_url} clubLogo={club?.logo_url} bare />
+          <PlayerPortrait src={player.image_url} portrait={player.portrait_url} clubLogo={club?.logo_url} bare />
           {role && (
             <span
               aria-hidden

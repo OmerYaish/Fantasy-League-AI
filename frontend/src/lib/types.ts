@@ -118,6 +118,8 @@ export interface Player {
   price: number | null;
   shirt_number: number | null;
   image_url: string | null;
+  /** Local-only UEFA portrait for a verified player match; absent or null otherwise. */
+  portrait_url?: string | null;
   official_points: number | null;
   official_stats: Record<string, StatComponent> | null;
   last_round: PlayerRoundPoints | null;

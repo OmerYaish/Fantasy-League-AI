@@ -2,19 +2,22 @@ from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 
+from app.core.config import settings
 from app.core.database import DatabaseNotConfiguredError
 from app.models.fantasy import Fixture, MatchDetail, Player, PlayerDetail, PositionName, Season, Team
 from app.repositories.fantasy import FantasyRepository
 from app.services.fantasy_queries import FantasyQueries
+from app.services.portraits import PortraitStore
 
 router = APIRouter()
+portrait_store = PortraitStore(settings.uefa_portraits_dir, settings.uefa_portraits_enabled)
 
 
 def get_queries(request: Request) -> FantasyQueries:
     db = request.app.state.db
     if db is None:
         raise DatabaseNotConfiguredError("MONGODB_URI is not set")
-    return FantasyQueries(FantasyRepository(db))
+    return FantasyQueries(FantasyRepository(db), portrait_store)
 
 
 Queries = Annotated[FantasyQueries, Depends(get_queries)]

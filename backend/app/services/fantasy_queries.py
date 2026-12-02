@@ -16,6 +16,7 @@ from app.models.fantasy import (
 )
 from app.repositories.fantasy import FantasyRepository
 from app.services.match_details import build_match_detail
+from app.services.portraits import PortraitStore
 
 
 class DataNotSyncedError(Exception):
@@ -23,8 +24,9 @@ class DataNotSyncedError(Exception):
 
 
 class FantasyQueries:
-    def __init__(self, repo: FantasyRepository):
+    def __init__(self, repo: FantasyRepository, portraits: PortraitStore | None = None):
         self._repo = repo
+        self._portraits = portraits
 
     async def current_season(self) -> Season:
         season = await self._repo.latest_season()
@@ -39,7 +41,11 @@ class FantasyQueries:
         season_id = (await self.current_season()).id
         players = await self._repo.players(season_id, team_id=team_id, position=position)
         stats = await self._repo.season_stats(season_id)
-        return [p.model_copy(update={"season_stats": stats.get(p.id)}) for p in players]
+        portraits = self._portrait_urls(season_id)
+        return [p.model_copy(update={"season_stats": stats.get(p.id), "portrait_url": portraits.get(p.id)}) for p in players]
+
+    def _portrait_urls(self, season_id: int) -> dict[int, str]:
+        return self._portraits.urls(season_id) if self._portraits is not None else {}
 
     async def fixtures(
         self, round_id: int | None = None, team_id: int | None = None, upcoming: bool | None = None
@@ -90,7 +96,7 @@ class FantasyQueries:
             matches.append(m)
         upcoming = await self.fixtures(team_id=player.team_id, upcoming=True)
         return PlayerDetail(
-            player=player.model_copy(update={"season_stats": stats}),
+            player=player.model_copy(update={"season_stats": stats, "portrait_url": self._portrait_urls(season.id).get(player.id)}),
             statistics=PlayerStatistics(
                 official_points=player.official_points,
                 appearances=stats.appearances if stats else None,
