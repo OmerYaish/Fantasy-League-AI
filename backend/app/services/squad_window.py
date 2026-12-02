@@ -1,0 +1,158 @@
+"""When a saved squad may be changed: the server's authoritative squad lock and reopening times.
+
+Approved rules (all times Asia/Jerusalem, the zone Sport5 kickoffs and end times are given in):
+1. A matchday locks exactly 60 minutes before its earliest scheduled kickoff.
+2. It stays locked throughout the matchday.
+3. Editing reopens at 08:00 on the calendar day after the last match of the matchday actually finished,
+   taken from Sport5's confirmed end time (`ended_at`), never from the original schedule.
+4. Every fixture of every locked matchday must be confirmed final (finished, status 6, with an end time)
+   before reopening: a late, postponed or uncertain match keeps the squad locked.
+5. Reopening never overrides the next matchday's lock: editing is only open strictly before it.
+
+Anything missing or inconsistent fails closed (state "unavailable"). This module decides editability only;
+locked squad snapshots and transfer baselines are not created here.
+"""
+from __future__ import annotations
+
+from collections import defaultdict
+from dataclasses import dataclass
+from datetime import datetime, time, timedelta
+from typing import Iterable, Literal
+
+from app.models.fantasy import Fixture, Round
+from app.services.deadlines import SPORT5_TZ_NAME, DeadlineUnverifiable, from_sport5, sport5_zone
+
+LOCK_BEFORE_FIRST_KICKOFF = timedelta(minutes=60)
+REOPEN_LOCAL_TIME = time(8, 0)
+FINISHED_STATUS = 6  # Sport5 gameStatus of a final result
+
+WindowState = Literal["open", "locked", "season_over", "unavailable"]
+Reason = Literal[
+    "open",  # editing allowed until closes_at
+    "matchday_in_progress",  # a locked matchday has a match that is not confirmed final
+    "awaiting_reopen",  # every match is final; reopens at opens_at (08:00 the next day)
+    "season_over",
+    "schedule_unavailable",  # missing or inconsistent fixture data: fail closed
+]
+
+
+@dataclass(frozen=True)
+class MatchdayTimes:
+    round_id: int
+    index: int | None
+    first_kickoff: datetime  # aware, Asia/Jerusalem
+    locks_at: datetime
+    completed_at: datetime | None  # confirmed end of the last match, when every match is final
+    reopens_at: datetime | None  # 08:00 the day after completed_at
+
+    def as_dict(self) -> dict:
+        iso = lambda v: v.isoformat() if v is not None else None  # noqa: E731
+        return {"round_id": self.round_id, "index": self.index, "first_kickoff": iso(self.first_kickoff),
+                "locks_at": iso(self.locks_at), "completed_at": iso(self.completed_at), "reopens_at": iso(self.reopens_at)}
+
+
+@dataclass(frozen=True)
+class SquadWindow:
+    state: WindowState
+    reason: Reason
+    message: str  # Hebrew, for the user
+    closes_at: datetime | None = None  # open: the next lock
+    opens_at: datetime | None = None  # locked: the known reopening time, if any
+    locked_matchday: MatchdayTimes | None = None
+    next_matchday: MatchdayTimes | None = None
+
+    @property
+    def editable(self) -> bool:
+        return self.state == "open"
+
+    def as_dict(self) -> dict:
+        iso = lambda v: v.isoformat() if v is not None else None  # noqa: E731
+        return {
+            "state": self.state, "reason": self.reason, "editable": self.editable, "message": self.message,
+            "closes_at": iso(self.closes_at), "opens_at": iso(self.opens_at), "time_zone": SPORT5_TZ_NAME,
+            "locked_matchday": self.locked_matchday.as_dict() if self.locked_matchday else None,
+            "next_matchday": self.next_matchday.as_dict() if self.next_matchday else None,
+        }
+
+
+def _label(m: MatchdayTimes | None) -> str:
+    return f"מחזור {m.index}" if m is not None and m.index else "המחזור"
+
+
+def unavailable(detail: str = "") -> SquadWindow:
+    del detail  # internal reason; never shown to users
+    return SquadWindow("unavailable", "schedule_unavailable",
+                       "לא ניתן לאמת כרגע את מועדי הנעילה של המחזור, ולכן שמירת הקבוצה חסומה זמנית. נסו שוב מאוחר יותר.")
+
+
+def reopening_time(completed_at: datetime) -> datetime:
+    """08:00 Israel time on the calendar day after `completed_at` (DST-safe: built from the local date)."""
+    local = completed_at.astimezone(sport5_zone())
+    return datetime.combine(local.date() + timedelta(days=1), REOPEN_LOCAL_TIME, tzinfo=sport5_zone())
+
+
+def matchday_times(round_: Round, fixtures: list[Fixture], now: datetime) -> MatchdayTimes:
+    """Raises DeadlineUnverifiable when the matchday's times cannot be trusted."""
+    if any(f.kickoff is None for f in fixtures):
+        raise DeadlineUnverifiable(f"round {round_.id} has a fixture without a kickoff")
+    kickoffs = [from_sport5(f.kickoff) for f in fixtures]
+    first = min(kickoffs)
+    final = [f.is_finished and f.status_code == FINISHED_STATUS and f.ended_at is not None for f in fixtures]
+    completed_at = None
+    if all(final):
+        ends = []
+        for f, kickoff in zip(fixtures, kickoffs):
+            end = from_sport5(f.ended_at)
+            if end < kickoff:
+                raise DeadlineUnverifiable(f"fixture {f.id} ended before its kickoff")
+            ends.append(end)
+        # An end time still in the future is not a confirmed completion: the matchday stays unfinished.
+        completed_at = max(ends) if max(ends) <= now else None
+    return MatchdayTimes(round_.id, round_.index, first, first - LOCK_BEFORE_FIRST_KICKOFF, completed_at,
+                         reopening_time(completed_at) if completed_at is not None else None)
+
+
+def squad_window(rounds: Iterable[Round], fixtures: Iterable[Fixture], now: datetime) -> SquadWindow:
+    if now.tzinfo is None:
+        raise ValueError("now must be timezone-aware")
+    rounds = list(rounds)
+    by_round: dict[int, list[Fixture]] = defaultdict(list)
+    for f in fixtures:
+        by_round[f.round_id].append(f)
+    if set(by_round) - {r.id for r in rounds}:
+        return unavailable("fixtures of an unknown round")
+    try:
+        matchdays = sorted((matchday_times(r, by_round[r.id], now) for r in rounds if by_round.get(r.id)),
+                           key=lambda m: m.locks_at)
+    except DeadlineUnverifiable as exc:
+        return unavailable(str(exc))
+    unscheduled = sum(1 for r in rounds if not by_round.get(r.id))
+    if not matchdays:
+        return unavailable("no scheduled matchday")
+
+    locked = [m for m in matchdays if m.locks_at <= now]
+    upcoming = next((m for m in matchdays if m.locks_at > now), None)
+    if not locked:  # before the season's first lock: the initial squad can be built
+        return SquadWindow("open", "open", f"חלון ההעברות פתוח עד הנעילה של {_label(upcoming)}.",
+                           closes_at=upcoming.locks_at, next_matchday=upcoming)
+
+    latest = locked[-1]
+    unfinished = [m for m in locked if m.completed_at is None]
+    if unfinished:
+        m = unfinished[0]
+        return SquadWindow("locked", "matchday_in_progress",
+                           f"{_label(m)} ננעל ועדיין לא כל משחקיו הסתיימו סופית, ולכן הקבוצה נעולה לעריכה.",
+                           locked_matchday=m, next_matchday=upcoming)
+    reopens_at = max(m.reopens_at for m in locked)
+    if now < reopens_at:
+        opens = reopens_at if upcoming is None or reopens_at < upcoming.locks_at else None
+        return SquadWindow("locked", "awaiting_reopen",
+                           f"{_label(latest)} הסתיים. העריכה תיפתח מחדש ב־08:00 (שעון ישראל) ביום שאחרי המשחק האחרון.",
+                           opens_at=opens, locked_matchday=latest, next_matchday=upcoming)
+    if upcoming is None:
+        if unscheduled:
+            return unavailable("the next matchday has no fixtures yet")
+        return SquadWindow("season_over", "season_over", "העונה הסתיימה, ולא ניתן לערוך עוד את הקבוצה.",
+                           locked_matchday=latest)
+    return SquadWindow("open", "open", f"חלון ההעברות פתוח עד הנעילה של {_label(upcoming)}.",
+                       closes_at=upcoming.locks_at, locked_matchday=latest, next_matchday=upcoming)

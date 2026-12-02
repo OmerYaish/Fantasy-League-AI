@@ -2,20 +2,34 @@
 
 import { useCallback, useEffect, useMemo, useState } from "react";
 
+import { useAuth } from "@/components/auth/AuthProvider";
 import AddPlayersPanel from "@/components/players/AddPlayersPanel";
 import Icon from "@/components/ui/Icon";
 import Modal from "@/components/ui/Modal";
 import PlayerDetails from "@/components/players/PlayerDetails";
-import { api } from "@/lib/api";
-import { cancelDraft, edit, initialDraft, isDirty, saveBlockers, saveDraft, transferSummary, type DraftState } from "@/lib/draft";
+import { api, teamApi, TeamApiError, type SavedTeamDto } from "@/lib/api";
+import { loginPageHref } from "@/lib/auth";
+import { edit, initialDraft, isDirty, saveBlockers, transferSummary, type DraftState } from "@/lib/draft";
 import { shortName } from "@/lib/format";
 import { rulesFromSeason, type SlotTarget } from "@/lib/lineup";
 import { addPlayer, moveToBench, moveToStarters, removePlayer, setCaptain, squadPlayerIds, swapWithStarter, validateSquad, type EditResult } from "@/lib/squad";
-import { knownLockReason, matchdaySchedules, transferWindowState } from "@/lib/transferWindow";
+import { lockReason as windowLockReason, nextRefreshMs, windowState, type SquadWindowDto } from "@/lib/transferWindow";
+import {
+  adoptGuestDraft,
+  browserSessionStorage,
+  clearGuestDraft,
+  confirmSave,
+  hydrate,
+  readGuestDraft,
+  revert,
+  storeGuestDraft,
+  takeServerVersion,
+  toDto,
+} from "@/lib/teamSync";
 import type { Fixture, Player, Season, Team } from "@/lib/types";
 
 import Bench from "./Bench";
-import EditControls from "./EditControls";
+import EditControls, { type SaveMode } from "./EditControls";
 import Pitch from "./Pitch";
 import SquadActions, { type SquadAction } from "./SquadActions";
 import TeamHeader from "./TeamHeader";
@@ -30,6 +44,8 @@ interface Data {
 
 type LoadState = { status: "loading" } | { status: "ready"; data: Data } | { status: "error"; message: string };
 type Notice = { tone: "error" | "success"; text: string } | null;
+/** Result of loading the signed-in user's saved team, for one user and attempt (`key`); loading until set. */
+type TeamLoad = { key: string; status: "ready" } | { key: string; status: "error"; message: string } | null;
 
 const FIXTURE_REFRESH_MS = 10 * 60_000; // picks up rescheduled kickoffs for the countdown
 
@@ -44,14 +60,41 @@ function pointsMatchday(season: Season, fixtures: Fixture[]): number | null {
 export default function MyTeam() {
   const [state, setState] = useState<LoadState>({ status: "loading" });
   const [attempt, setAttempt] = useState(0);
-  // Squad drafts live only in this page: no previous-matchday baseline exists yet (initial creation),
-  // and nothing is loaded from or sent to the server.
-  const [draft, setDraft] = useState<DraftState>(() => initialDraft());
-  const [everSaved, setEverSaved] = useState(false);
+  const { state: auth, refresh: refreshAuth } = useAuth();
+  // baseline stays null: no locked matchday snapshot exists yet (Step 17D). saved = the last squad the
+  // server confirmed for this user; working = the draft being edited (see lib/teamSync.ts).
+  // A guest draft kept in this tab (e.g. from before signing in) is picked up on the first client render.
+  const [draft, setDraft] = useState<DraftState>(() => {
+    const guest = readGuestDraft(browserSessionStorage());
+    return guest ? { ...initialDraft(), working: guest } : initialDraft();
+  });
+  const [version, setVersion] = useState<number | null>(null); // null: no team saved on the server yet
+  const [teamLoad, setTeamLoad] = useState<TeamLoad>(null);
+  const [teamAttempt, setTeamAttempt] = useState(0);
+  const [seenUser, setSeenUser] = useState<string | null | undefined>(undefined);
+  const [keepDraftOnSignOut, setKeepDraftOnSignOut] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [conflict, setConflict] = useState<{ current: SavedTeamDto | null } | null>(null);
+  const [windowDto, setWindowDto] = useState<SquadWindowDto | null | undefined>(undefined); // undefined: loading
+  const [windowAttempt, setWindowAttempt] = useState(0);
   const [notice, setNotice] = useState<Notice>(null);
   const [selectedId, setSelectedId] = useState<number | null>(null);
   const [addTarget, setAddTarget] = useState<SlotTarget | null>(null);
   const now = useNow();
+  const mode: SaveMode | null = auth.status === "loading" ? null : auth.status === "authenticated" ? "member" : "guest";
+  const userId = auth.status === "authenticated" ? auth.user.id : null;
+
+  // Signing out (from the menu) starts an empty guest draft, so the account's squad is not left in the
+  // page; a session that expired during a save keeps the draft so it can be saved after signing in again.
+  if (mode !== null && seenUser !== userId) {
+    setSeenUser(userId);
+    if (typeof seenUser === "string" && userId === null) {
+      if (!keepDraftOnSignOut) setDraft(initialDraft());
+      setKeepDraftOnSignOut(false);
+      setVersion(null);
+      setConflict(null);
+    }
+  }
 
   useEffect(() => {
     const controller = new AbortController();
@@ -75,6 +118,66 @@ export default function MyTeam() {
     return () => window.clearInterval(id);
   }, [state.status]);
 
+  // The server's squad-editing window, refreshed at its next transition (or every minute).
+  useEffect(() => {
+    const controller = new AbortController();
+    teamApi.window(controller.signal).then(
+      (res) => setWindowDto(res.window),
+      () => {
+        if (!controller.signal.aborted) setWindowDto(null); // unknown: editing fails closed
+      },
+    );
+    return () => controller.abort();
+  }, [windowAttempt]);
+
+  useEffect(() => {
+    if (windowDto === undefined) return;
+    const at = Date.now();
+    const id = window.setTimeout(() => setWindowAttempt((n) => n + 1), nextRefreshMs(windowState(windowDto, at), at));
+    return () => window.clearTimeout(id);
+  }, [windowDto]);
+
+  // Signed in: load the saved team once the player pool is known; a guest draft from before sign-in is
+  // offered on top of it as unsaved changes (never saved without the user's click).
+  const pool = state.status === "ready" ? state.data.players : null;
+  const teamKey = userId === null || pool === null ? null : `${userId}#${teamAttempt}`;
+  const teamStatus = teamKey === null ? "idle" : teamLoad?.key === teamKey ? teamLoad.status : "loading";
+  useEffect(() => {
+    if (teamKey === null || pool === null) return;
+    const storage = browserSessionStorage();
+    const controller = new AbortController();
+    teamApi.load(controller.signal).then(
+      (res) => {
+        const synced = adoptGuestDraft(hydrate(res.team, new Map(pool.map((p) => [p.id, p]))), readGuestDraft(storage));
+        clearGuestDraft(storage);
+        setDraft(synced.draft);
+        setVersion(synced.version);
+        setConflict(null);
+        setWindowDto(res.window);
+        setTeamLoad({ key: teamKey, status: "ready" });
+        if (synced.adopted) setNotice({ tone: "success", text: "הטיוטה שבניתם כאורחים שוחזרה. שמרו כדי לשייך אותה לחשבון." });
+        else if (synced.removedIds.length) {
+          setNotice({ tone: "error", text: `${synced.removedIds.length} שחקנים מהקבוצה השמורה אינם זמינים עוד והוסרו מהטיוטה. השלימו את הקבוצה ושמרו.` });
+        }
+      },
+      (err: unknown) => {
+        if (controller.signal.aborted) return;
+        if (err instanceof TeamApiError && err.kind === "unauthenticated") {
+          setKeepDraftOnSignOut(true); // keep any draft: the page continues as a guest
+          void refreshAuth();
+          return;
+        }
+        setTeamLoad({ key: teamKey, status: "error", message: err instanceof Error ? err.message : "שגיאה לא ידועה" });
+      },
+    );
+    return () => controller.abort();
+  }, [teamKey, pool, refreshAuth]);
+
+  // Guests: keep the draft in this tab so signing in (a round trip through Google) does not lose it.
+  useEffect(() => {
+    if (mode === "guest") storeGuestDraft(browserSessionStorage(), draft.working);
+  }, [mode, draft.working]);
+
   useEffect(() => {
     if (!notice) return;
     const id = window.setTimeout(() => setNotice(null), 5000);
@@ -89,14 +192,14 @@ export default function MyTeam() {
   const clubs = useMemo(() => new Map((data?.teams ?? []).map((t) => [t.id, t])), [data]);
   const rules = useMemo(() => (data ? rulesFromSeason(data.season) : null), [data]);
   const teamName = useCallback((id: number | null) => (id === null ? "—" : clubs.get(id)?.name ?? "—"), [clubs]);
-  const schedules = useMemo(() => (data ? matchdaySchedules(data.season.rounds, data.fixtures) : []), [data]);
   const shownRound = data ? pointsMatchday(data.season, data.fixtures) : null;
   const pointsFor = useCallback(
     (p: Player) => (p.last_round && p.last_round.round_id === shownRound ? p.last_round.official_points : null),
     [shownRound],
   );
-  // Until the clock is known on the client, editing stays disabled (no hydration mismatch, no early edits).
-  const lockReason = now === null ? "טוען את מצב חלון ההעברות…" : knownLockReason(transferWindowState(schedules, now));
+  // Until the clock and the server's window are known, editing stays disabled (fail closed).
+  const windowView = windowDto === undefined || now === null ? ({ kind: "loading" } as const) : windowState(windowDto, now);
+  const lockReason = windowLockReason(windowView);
   const locked = lockReason !== null;
 
   const apply = useCallback(
@@ -112,6 +215,18 @@ export default function MyTeam() {
     [],
   );
 
+  if (teamStatus === "error" && teamLoad?.status === "error") {
+    return (
+      <div className="mx-auto mt-10 max-w-md sheet p-6 text-center">
+        <Icon name="alert" className="mx-auto h-8 w-8 text-foul" />
+        <p className="display mt-3 text-4xl">לא ניתן לטעון את הקבוצה השמורה</p>
+        <p className="mt-2 text-sm text-ink-300">{teamLoad.message}</p>
+        <button type="button" onClick={() => setTeamAttempt((n) => n + 1)} className="btn btn-primary mt-5">
+          נסה שוב
+        </button>
+      </div>
+    );
+  }
   if (state.status === "error") {
     return (
       <div className="mx-auto mt-10 max-w-md sheet p-6 text-center">
@@ -124,7 +239,7 @@ export default function MyTeam() {
       </div>
     );
   }
-  if (state.status === "loading" || !rules) {
+  if (state.status === "loading" || !rules || mode === null || (mode === "member" && teamStatus !== "ready")) {
     return (
       <div className="mx-auto max-w-4xl space-y-4" aria-busy="true">
         <div className="skeleton h-16 w-64" />
@@ -190,20 +305,53 @@ export default function MyTeam() {
     }
   };
 
-  const onSave = () => {
-    const result = saveDraft(draft, playersById, rules);
-    if (!result.ok) {
-      setNotice({ tone: "error", text: result.issues[0] });
+  const onSave = async () => {
+    if (mode !== "member" || saving) return;
+    if (blockers.length) {
+      setNotice({ tone: "error", text: blockers[0] });
       return;
     }
-    setDraft(result.state);
-    setEverSaved(true);
-    setNotice({ tone: "success", text: "הקבוצה נשמרה מקומית בדף זה (לא נשלחה לשרת)." });
+    if (!guard()) return;
+    const sent = draft.working;
+    setSaving(true);
+    try {
+      const res = await teamApi.save({ squad: toDto(sent), expected_version: version });
+      if (!res.team) throw new TeamApiError("server", "אירעה שגיאה בשמירה.", null);
+      const synced = confirmSave(draft, res.team);
+      // Edits made while the request was in flight stay as unsaved changes on top of the confirmed squad.
+      setDraft((d) => ({ ...synced.draft, working: d.working === sent ? synced.draft.working : d.working }));
+      setVersion(synced.version);
+      setConflict(null);
+      setWindowDto(res.window);
+      setNotice({ tone: "success", text: "הקבוצה נשמרה בחשבון שלך." });
+    } catch (err) {
+      const e = err instanceof TeamApiError ? err : new TeamApiError("server", "אירעה שגיאה בשמירה.", null);
+      if (e.kind === "unauthenticated") {
+        setKeepDraftOnSignOut(true); // the draft survives the expired session
+        void refreshAuth();
+      } else if (e.kind === "conflict") {
+        setConflict({ current: e.details.current ?? null });
+      } else if (e.kind === "locked" && e.details.window) {
+        setWindowDto(e.details.window);
+      }
+      setNotice({ tone: "error", text: e.kind === "invalid" && e.details.issues?.length ? e.details.issues[0].message : e.message });
+    } finally {
+      setSaving(false);
+    }
   };
 
   const onCancel = () => {
-    setDraft(cancelDraft(draft));
-    setNotice({ tone: "success", text: "השינויים שלא נשמרו בוטלו." });
+    setDraft(revert(draft));
+    setNotice({ tone: "success", text: mode === "member" ? "השינויים בוטלו: מוצגת הגרסה השמורה בחשבון." : "השינויים שלא נשמרו בוטלו." });
+  };
+
+  const onTakeServerVersion = () => {
+    if (!conflict) return;
+    const synced = takeServerVersion(draft, conflict.current, playersById);
+    setDraft(synced.draft);
+    setVersion(synced.version);
+    setConflict(null);
+    setNotice({ tone: "success", text: "נטענה הגרסה השמורה העדכנית." });
   };
 
   return (
@@ -217,13 +365,38 @@ export default function MyTeam() {
           matchdayPoints={null}
           totalPoints={null}
           transfers={
-            transfers.mode === "initial"
-              ? { value: "יצירה", hint: "בניית קבוצה ראשונית: אינה נספרת כהעברות" }
-              : { value: `${transfers.count}${transfers.allowed !== null ? `/${transfers.allowed}` : ""}`, hint: transfers.exceeded ? "חריגה מהמותר למחזור" : "מול הקבוצה של המחזור הקודם" }
+            transfers.mode === "transfers"
+              ? { value: `${transfers.count}${transfers.allowed !== null ? `/${transfers.allowed}` : ""}`, hint: transfers.exceeded ? "חריגה מהמותר למחזור" : "מול הקבוצה של המחזור הקודם" }
+              : version === null
+                ? { value: "יצירה", hint: "בניית קבוצה ראשונית: אינה נספרת כהעברות" }
+                : { value: "—", hint: "טרם נקבע בסיס רשמי לספירת העברות" }
           }
         />
-        <TransferCountdown schedules={schedules} />
-        {lockReason && now !== null ? (
+        <TransferCountdown state={windowView} now={now} />
+        {mode === "guest" && (
+          <p className="notice notice-warn">
+            <Icon name="info" className="mt-0.5 h-5 w-5 text-amber" />
+            <span>
+              אתם גולשים כאורחים: אפשר לבנות קבוצה, אך היא אינה נשמרת לצמיתות.{" "}
+              <a href={loginPageHref("/")} className="font-bold underline underline-offset-2">
+                התחברו עם Google
+              </a>{" "}
+              כדי לשמור אותה בחשבון.
+            </span>
+          </p>
+        )}
+        {conflict && (
+          <div className="notice notice-error" role="alert">
+            <Icon name="alert" className="mt-0.5 h-5 w-5 text-foul" />
+            <div className="space-y-2">
+              <p>הקבוצה עודכנה בינתיים בחלון או במכשיר אחר, ולכן השמירה לא בוצעה. השינויים שלכם עדיין כאן.</p>
+              <button type="button" onClick={onTakeServerVersion} className="btn btn-ghost">
+                טענו את הגרסה השמורה (השינויים שלכם יבוטלו)
+              </button>
+            </div>
+          </div>
+        )}
+        {lockReason && windowView.kind !== "loading" ? (
           <p className="notice notice-error">
             <Icon name="lock" className="mt-0.5 h-5 w-5 text-foul" />
             <span>{lockReason} אפשר לצפות בקבוצה, אך לא לערוך אותה.</span>
@@ -261,11 +434,23 @@ export default function MyTeam() {
             <Icon name="info" className="mt-px h-4 w-4 text-ink-400" />
             <span>
               {squadIds.length === 0 && <>לחצו על „+” במגרש כדי להוסיף שחקן להרכב, או בספסל כדי להוסיף מחליף. </>}
-              עריכה מקומית: חלון ההעברות הרשמי ייאכף בשרת בשלב הבא, ושינויים כאן אינם הגשה רשמית.
+              {mode === "member"
+                ? "השינויים נשמרים בשרת רק בלחיצה על „שמירה”. ספירת ההעברות מול המחזור הקודם תופעל כשקבוצות המחזור יינעלו בשרת."
+                : "הטיוטה נשמרת בלשונית זו בלבד עד שתתחברו."}
             </span>
           </p>
         )}
-        <EditControls issues={blockers} dirty={dirty} everSaved={everSaved} locked={locked} onSave={onSave} onCancel={onCancel} />
+        <EditControls
+          mode={mode}
+          issues={blockers}
+          dirty={dirty}
+          hasSavedTeam={version !== null}
+          saving={saving}
+          locked={locked}
+          signInHref={loginPageHref("/")}
+          onSave={() => void onSave()}
+          onCancel={onCancel}
+        />
       </div>
 
       {selectedId !== null && (

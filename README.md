@@ -33,20 +33,20 @@ are not implemented yet.
   prediction/backtesting interface, not a production recommendation endpoint.
 - **REST API:** read-only data endpoints served from MongoDB (see [Data endpoints](#data-endpoints)).
 - **My Team** (`/`): pitch and bench view, player search and filters, squad validation (budget, club
-  limit, formation), transfer counting and the transfer-window countdown. Drafts live in page memory
-  only and are not saved to the server.
+  limit, formation) and the transfer-window countdown. Signed-in users save their squad to their account
+  (one per season, server-validated, lock-enforced); guests can build a draft in the browser tab only.
+  See [Saved squads](#saved-squads).
 - **Matches** (`/matches`): fixtures and results by matchday, with per-match lineups, minutes and points.
 - **Leagues** (`/leagues`): create/join forms (format validation and local preview only) and standings
   layout. No league data exists yet, so the page shows an unavailable state.
 - **Rules** (`/rules`): squad, transfer, scoring and chip rules, with scoring values tested against the
   backend engine.
 - **Accounts** (`/login`): Google-only sign-in (OpenID Connect, PKCE) with server-side sessions; the account
-  is created on the first sign-in. Squads are not yet saved to the account (Step 17C). See
-  [Google sign-in](#google-sign-in).
+  is created on the first sign-in. See [Google sign-in](#google-sign-in).
 
 ## Planned (not implemented)
 
-- Saved squads per account, matchday locks and transfer baselines (Steps 17C–17D)
+- Locked matchday squad snapshots and transfer baselines, so transfers are counted and capped (Step 17D)
 - League persistence (creating/joining real leagues, standings, invitations)
 - Squad optimization and integration of the selected prediction model into recommendations
 - Rules still to be decided: captain/vice-captain multiplier, chip effects, extra-transfer penalties,
@@ -550,6 +550,35 @@ prediction data:
   return page), deleted when used and removed by a TTL index after ten minutes.
 
 Deleting a user later means deleting the `users` document and its `sessions` (indexed by `user_id`).
+
+## Saved squads
+
+Each signed-in user has one saved squad per season in the `fantasy_teams` collection (unique index on
+`user_id, season_id`). The owner is the stable user id from Google sign-in, never an email or anything the
+client sends. Only player ids are stored (starters by line, one substitute per position, captain and
+vice-captain); prices, clubs and positions stay in the player records. Unsaved drafts are never stored.
+
+| Route | Purpose |
+| --- | --- |
+| `GET /api/transfer-window` | Public: whether squads can be changed now, with the server's lock and reopening times. |
+| `GET /api/me/team` | The user's saved squad and its `version`, or `team: null`. A saved squad is returned as saved, even if prices or player data changed since. |
+| `PUT /api/me/team` | Create (`expected_version: null`) or update (`expected_version: n`). Same-origin only. |
+
+`PUT` answers `422` with Hebrew issues when the squad breaks a rule (validated against the stored player
+data: 15 distinct pool players, 11 starters in 1 GK / 3–5 DEF / 3–5 MID / 1–3 FWD, one substitute per
+position, two different starting captains, the 120M budget and two players per club), `409` with the
+current squad when another tab or device saved first (compare-and-set on `version`), and `423` when the
+squad is locked. The rules are shared with the frontend through `shared/squad-validation-cases.json`.
+
+**Lock and reopening** (server-enforced, Asia/Jerusalem, `app/services/squad_window.py`):
+- a matchday locks exactly 60 minutes before its earliest kickoff and stays locked throughout;
+- editing reopens at 08:00 on the calendar day after the last match actually finished (Sport5's
+  confirmed end time), only once every match of every locked matchday is final, and never past the next
+  matchday's lock;
+- missing or inconsistent fixture data fails closed (`423`, Hebrew message).
+
+Not yet: locked matchday snapshots and transfer baselines (Step 17D). Until then transfers between two
+locks are not counted against a previous matchday on the server.
 
 ## Documentation Map
 

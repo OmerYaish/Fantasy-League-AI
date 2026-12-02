@@ -1,91 +1,112 @@
-// Informational transfer-window state, derived from fixture times. Not enforcement: the server will
-// own transfer permissions (Step 12C).
+// Squad-editing window. The server is authoritative (GET /api/transfer-window, PUT /api/me/team enforces
+// it); this module only turns its answer into UI state.
 //
-// Approved rule: a matchday's squad locks exactly 60 minutes before its earliest scheduled kickoff.
-// No reopening rule has been approved yet, so after a lock the next opening time is unknown and is
-// reported as such instead of being guessed.
-
-import { sport5TimeToMs } from "./time";
-import type { Fixture, Round } from "./types";
+// Approved rules (computed on the server, Asia/Jerusalem):
+// - a matchday locks exactly 60 minutes before its earliest scheduled kickoff and stays locked throughout;
+// - editing reopens at 08:00 on the day after the matchday's last match actually finished, once every
+//   match is confirmed final; never after the next matchday's lock.
+// The client adds one fail-closed step: once the server's closing time has passed, the page locks
+// without waiting for the next refresh.
 
 export const LOCK_MINUTES_BEFORE_FIRST_KICKOFF = 60;
+export const REOPEN_LOCAL_TIME = "08:00";
 
-/** Returns when transfers reopen after `round` locked, or null when no rule defines it. */
-export type ReopeningRule = (round: MatchdaySchedule) => number | null;
-export const REOPENING_RULE: ReopeningRule | null = null;
+/** One matchday as the server reports it (ISO times with offset). */
+export interface WindowMatchdayDto {
+  round_id: number;
+  index: number | null;
+  first_kickoff: string;
+  locks_at: string;
+  completed_at: string | null;
+  reopens_at: string | null;
+}
+
+export interface SquadWindowDto {
+  state: "open" | "locked" | "season_over" | "unavailable";
+  reason: "open" | "matchday_in_progress" | "awaiting_reopen" | "season_over" | "schedule_unavailable";
+  editable: boolean;
+  message: string;
+  closes_at: string | null;
+  opens_at: string | null;
+  time_zone: string;
+  locked_matchday: WindowMatchdayDto | null;
+  next_matchday: WindowMatchdayDto | null;
+}
 
 export interface MatchdaySchedule {
   roundId: number;
   index: number | null;
-  firstKickoffMs: number;
   locksAtMs: number;
-  complete: boolean; // every fixture of the matchday has finished
 }
 
 export type TransferWindowState =
-  | { kind: "open"; closesAtMs: number; matchday: MatchdaySchedule }
-  | { kind: "closed"; opensAtMs: number; lockedMatchday: MatchdaySchedule; nextMatchday: MatchdaySchedule | null }
-  | { kind: "closed_reopening_unknown"; lockedMatchday: MatchdaySchedule; nextMatchday: MatchdaySchedule | null }
-  | { kind: "season_over" }
-  | { kind: "no_schedule" };
+  | { kind: "loading" }
+  | { kind: "open"; closesAtMs: number; matchday: MatchdaySchedule | null }
+  | { kind: "in_progress"; lockedMatchday: MatchdaySchedule | null; nextMatchday: MatchdaySchedule | null; message: string }
+  | { kind: "closed"; opensAtMs: number | null; lockedMatchday: MatchdaySchedule | null; nextMatchday: MatchdaySchedule | null; message: string }
+  | { kind: "season_over"; message: string }
+  | { kind: "unavailable"; message: string };
 
-export function matchdaySchedules(rounds: Round[], fixtures: Fixture[]): MatchdaySchedule[] {
-  const byRound = new Map<number, Fixture[]>();
-  for (const f of fixtures) byRound.set(f.round_id, [...(byRound.get(f.round_id) ?? []), f]);
-  const schedules: MatchdaySchedule[] = [];
-  for (const round of rounds) {
-    const roundFixtures = byRound.get(round.id) ?? [];
-    const kickoffs = roundFixtures.map((f) => sport5TimeToMs(f.kickoff)).filter((ms): ms is number => ms !== null);
-    if (kickoffs.length === 0) continue; // no scheduled fixtures yet: cannot derive a deadline
-    const firstKickoffMs = Math.min(...kickoffs);
-    schedules.push({
-      roundId: round.id,
-      index: round.index,
-      firstKickoffMs,
-      locksAtMs: firstKickoffMs - LOCK_MINUTES_BEFORE_FIRST_KICKOFF * 60_000,
-      complete: roundFixtures.every((f) => f.is_finished),
-    });
-  }
-  return schedules.sort((a, b) => a.firstKickoffMs - b.firstKickoffMs);
+const UNAVAILABLE = "לא ניתן לאמת כרגע את מועדי הנעילה, ולכן עריכת הקבוצה חסומה זמנית.";
+
+function ms(value: string | null | undefined): number | null {
+  if (!value) return null;
+  const parsed = Date.parse(value);
+  return Number.isNaN(parsed) ? null : parsed;
 }
 
-/**
- * Hebrew reason the UI must not allow squad changes, or null. Only known locks count: a matchday in
- * progress, a known closed window, or the end of the season. When the reopening time is unknown
- * after a completed matchday, local drafting stays possible but is labelled as unofficial.
- */
-export function knownLockReason(state: TransferWindowState): string | null {
-  const label = (s: MatchdaySchedule) => (s.index ? `מחזור ${s.index}` : "המחזור");
-  switch (state.kind) {
-    case "closed":
-      return `חלון ההעברות סגור (${label(state.lockedMatchday)} ננעל).`;
-    case "closed_reopening_unknown":
-      return state.lockedMatchday.complete ? null : `${label(state.lockedMatchday)} בעיצומו, ולכן הקבוצה נעולה לעריכה.`;
+function schedule(m: WindowMatchdayDto | null): MatchdaySchedule | null {
+  const locksAtMs = ms(m?.locks_at);
+  return m && locksAtMs !== null ? { roundId: m.round_id, index: m.index, locksAtMs } : null;
+}
+
+function label(m: MatchdaySchedule | null): string {
+  return m?.index ? `מחזור ${m.index}` : "המחזור";
+}
+
+/** The server's window as UI state at `nowMs`. Anything unexpected fails closed. */
+export function windowState(dto: SquadWindowDto | null, nowMs: number): TransferWindowState {
+  if (dto === null) return { kind: "unavailable", message: UNAVAILABLE };
+  const lockedMatchday = schedule(dto.locked_matchday);
+  const nextMatchday = schedule(dto.next_matchday);
+  switch (dto.state) {
+    case "open": {
+      const closesAtMs = ms(dto.closes_at);
+      if (!dto.editable || closesAtMs === null) return { kind: "unavailable", message: UNAVAILABLE };
+      if (nowMs >= closesAtMs) {
+        // The lock passed since the server answered: locked until the server says otherwise.
+        return { kind: "in_progress", lockedMatchday: nextMatchday, nextMatchday: null, message: `${label(nextMatchday)} ננעל, ולכן הקבוצה נעולה לעריכה.` };
+      }
+      return { kind: "open", closesAtMs, matchday: nextMatchday };
+    }
+    case "locked":
+      if (dto.reason === "awaiting_reopen") {
+        return { kind: "closed", opensAtMs: ms(dto.opens_at), lockedMatchday, nextMatchday, message: dto.message };
+      }
+      return { kind: "in_progress", lockedMatchday, nextMatchday, message: dto.message };
     case "season_over":
-      return "העונה הסתיימה.";
+      return { kind: "season_over", message: dto.message };
     default:
-      return null;
+      return { kind: "unavailable", message: dto.message || UNAVAILABLE };
   }
 }
 
-export function transferWindowState(
-  schedules: MatchdaySchedule[],
-  nowMs: number,
-  reopening: ReopeningRule | null = REOPENING_RULE,
-): TransferWindowState {
-  if (schedules.length === 0) return { kind: "no_schedule" };
-  const next = schedules.find((s) => s.locksAtMs > nowMs) ?? null;
-  const locked = [...schedules].reverse().find((s) => s.locksAtMs <= nowMs) ?? null;
-
-  if (locked === null) {
-    // Before the first matchday: the initial squad can be built until the first lock.
-    return { kind: "open", closesAtMs: next!.locksAtMs, matchday: next! };
+/** Hebrew reason the squad cannot be edited now, or null when it can. */
+export function lockReason(state: TransferWindowState): string | null {
+  switch (state.kind) {
+    case "open":
+      return null;
+    case "loading":
+      return "טוען את מצב חלון ההעברות…";
+    default:
+      return state.message;
   }
-  if (next === null && locked.complete) return { kind: "season_over" };
+}
 
-  const opensAtMs = reopening ? reopening(locked) : null;
-  if (opensAtMs === null) return { kind: "closed_reopening_unknown", lockedMatchday: locked, nextMatchday: next };
-  if (nowMs < opensAtMs) return { kind: "closed", opensAtMs, lockedMatchday: locked, nextMatchday: next };
-  if (next === null) return { kind: "season_over" };
-  return { kind: "open", closesAtMs: next.locksAtMs, matchday: next };
+/** When the page should ask the server again: at the next known transition (plus a second), else in a minute. */
+export function nextRefreshMs(state: TransferWindowState, nowMs: number): number {
+  const target = state.kind === "open" ? state.closesAtMs : state.kind === "closed" ? state.opensAtMs : null;
+  const fallback = 60_000;
+  if (target === null) return fallback;
+  return Math.max(1_000, Math.min(fallback * 10, target - nowMs + 1_000));
 }

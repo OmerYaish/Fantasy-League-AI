@@ -1,4 +1,5 @@
-import type { Fixture, MatchDetail, Player, PlayerDetail, Season, Team } from "./types";
+import type { SquadWindowDto } from "./transferWindow";
+import type { Fixture, MatchDetail, Player, PlayerDetail, Position, Season, Team } from "./types";
 
 // Same origin: next.config.ts proxies /api/* to FastAPI, so cookies and Origin checks just work.
 export const API_BASE_URL = "";
@@ -26,6 +27,109 @@ async function getJson<T>(path: string, signal?: AbortSignal): Promise<T> {
   }
   return (await res.json()) as T;
 }
+
+// --- the signed-in user's squad (same-origin session cookie; never an owner id from the client) ----------
+
+/** Canonical saved squad, as stored by the server: ids only, keyed by line and bench position. */
+export interface SquadDto {
+  starters: Record<Position, number[]>;
+  bench: Record<Position, number | null>;
+  captain_id: number | null;
+  vice_captain_id: number | null;
+}
+
+export interface SavedTeamDto {
+  name: string | null;
+  squad: SquadDto;
+  version: number;
+  formation: string | null;
+  created_at: string;
+  updated_at: string;
+  unavailable_player_ids: number[];
+}
+
+export interface TeamResponse {
+  season_id: number;
+  team: SavedTeamDto | null;
+  window: SquadWindowDto;
+}
+
+export interface WindowResponse {
+  season_id: number;
+  server_time: string;
+  window: SquadWindowDto;
+}
+
+export interface SquadIssueDto {
+  code: string;
+  message: string;
+}
+
+export type TeamErrorKind = "unauthenticated" | "forbidden" | "conflict" | "invalid" | "locked" | "unavailable" | "network" | "server";
+
+/** A failed team request with what the page needs to react: a Hebrew message plus any server details. */
+export class TeamApiError extends Error {
+  constructor(
+    readonly kind: TeamErrorKind,
+    message: string,
+    readonly status: number | null,
+    readonly details: { issues?: SquadIssueDto[]; current?: SavedTeamDto | null; window?: SquadWindowDto } = {},
+  ) {
+    super(message);
+  }
+}
+
+const GENERIC: Record<TeamErrorKind, string> = {
+  unauthenticated: "פג תוקף ההתחברות. התחברו מחדש כדי לשמור את הקבוצה.",
+  forbidden: "הבקשה נחסמה מטעמי אבטחה. רעננו את הדף ונסו שוב.",
+  conflict: "הקבוצה עודכנה בינתיים בחלון או במכשיר אחר.",
+  invalid: "הקבוצה אינה עומדת בחוקי המשחק.",
+  locked: "הקבוצה נעולה לעריכה כרגע.",
+  unavailable: "השרת אינו זמין כרגע. הטיוטה נשמרה בדף; נסו שוב בעוד רגע.",
+  network: "אין חיבור לשרת. הטיוטה נשמרה בדף; נסו שוב כשהחיבור יחזור.",
+  server: "אירעה שגיאה בשרת. הטיוטה נשמרה בדף; נסו שוב.",
+};
+
+function kindFor(status: number): TeamErrorKind {
+  if (status === 401) return "unauthenticated";
+  if (status === 403) return "forbidden";
+  if (status === 409) return "conflict";
+  if (status === 422) return "invalid";
+  if (status === 423) return "locked";
+  if (status === 503) return "unavailable";
+  return "server";
+}
+
+type Fetch = (input: string, init?: RequestInit) => Promise<Response>;
+
+async function teamRequest<T>(path: string, init: RequestInit, fetchImpl: Fetch): Promise<T> {
+  let res: Response;
+  try {
+    res = await fetchImpl(`${API_BASE_URL}${path}`, { credentials: "same-origin", cache: "no-store", ...init });
+  } catch (err) {
+    if (init.signal?.aborted) throw err;
+    throw new TeamApiError("network", GENERIC.network, null);
+  }
+  if (res.ok) return (await res.json()) as T;
+  const kind = kindFor(res.status);
+  let detail: { message?: unknown; issues?: SquadIssueDto[]; current?: SavedTeamDto | null; window?: SquadWindowDto } = {};
+  try {
+    const body = (await res.json()) as { detail?: unknown };
+    if (body.detail && typeof body.detail === "object" && !Array.isArray(body.detail)) detail = body.detail as typeof detail;
+  } catch {
+    // no JSON body: the generic message stands
+  }
+  // Server messages are shown only for our own structured errors (Hebrew), never raw framework errors.
+  const message = typeof detail.message === "string" && detail.message ? detail.message : GENERIC[kind];
+  throw new TeamApiError(kind, message, res.status, { issues: detail.issues, current: detail.current, window: detail.window });
+}
+
+export const teamApi = {
+  window: (signal?: AbortSignal, fetchImpl: Fetch = fetch) => teamRequest<WindowResponse>("/api/transfer-window", { signal }, fetchImpl),
+  load: (signal?: AbortSignal, fetchImpl: Fetch = fetch) => teamRequest<TeamResponse>("/api/me/team", { signal }, fetchImpl),
+  save: (body: { squad: SquadDto; expected_version: number | null }, fetchImpl: Fetch = fetch) =>
+    teamRequest<TeamResponse>("/api/me/team", { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }, fetchImpl),
+};
 
 export const api = {
   season: (signal?: AbortSignal) => getJson<Season>("/api/seasons/current", signal),

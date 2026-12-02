@@ -181,6 +181,17 @@ export function validateSquad(squad: Squad, players: Map<number, Player>, rules:
   const issues: string[] = [];
   const ids = squadPlayerIds(squad);
   if (new Set(ids).size !== ids.length) issues.push("שחקן מופיע בקבוצה יותר מפעם אחת.");
+  // Same checks as the server (backend/app/services/squad_rules.py): every player must be in the pool,
+  // with a known position and price, and placed on his own line.
+  if (ids.some((id) => !players.has(id))) issues.push("שחקן בקבוצה אינו זמין במאגר השחקנים של העונה.");
+  if (ids.some((id) => players.has(id) && (players.get(id)!.position === null || players.get(id)!.price === null))) {
+    issues.push("לשחקן בקבוצה חסרים נתוני עמדה או מחיר.");
+  }
+  for (const p of POSITIONS) {
+    if (squad.starters[p].some((id) => { const pos = players.get(id)?.position; return pos !== undefined && pos !== null && pos !== p; })) {
+      issues.push(`שחקן מוצב בשורת ה${POSITION_LABEL[p]} אך אינו משחק בעמדה זו.`);
+    }
+  }
   const missingStarters = rules.starters - starterCount(squad);
   if (missingStarters > 0) issues.push(`חסרים ${missingStarters} שחקנים בהרכב הפותח.`);
   for (const p of POSITIONS) {

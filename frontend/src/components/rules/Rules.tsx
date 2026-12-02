@@ -15,7 +15,7 @@ import {
   SCORING,
   UNVERIFIED_CARD_COMBOS,
 } from "@/lib/scoringRules";
-import { LOCK_MINUTES_BEFORE_FIRST_KICKOFF } from "@/lib/transferWindow";
+import { LOCK_MINUTES_BEFORE_FIRST_KICKOFF, REOPEN_LOCAL_TIME } from "@/lib/transferWindow";
 import { POSITIONS, type Season } from "@/lib/types";
 
 import { Calc, Example, Rule, RuleSection, STATUS_LEGEND, StatusBadge } from "./RuleBlocks";
@@ -310,8 +310,12 @@ export default function Rules() {
             כרגע לא ניתן לשמור סגל עם יותר העברות מהמותר. האם יתאפשרו העברות נוספות תמורת הורדת נקודות — ובכמה — טרם הוחלט.
           </p>
         </Rule>
-        <Rule status="confirm" title="פתיחה מחדש של חלון ההעברות">
-          <p>מועד הפתיחה מחדש של חלון ההעברות אחרי הנעילה טרם נקבע.</p>
+        <Rule status="approved" title="פתיחה מחדש של חלון ההעברות">
+          <p>
+            החלון נפתח מחדש ב־<span className="font-bold text-snow">{REOPEN_LOCAL_TIME}</span> (שעון ישראל) ביום שאחרי שהמשחק האחרון של
+            המחזור הסתיים בפועל, ורק אחרי שכל משחקי המחזור הסתיימו סופית. משחק שנדחה או שתוצאתו לא אושרה משאיר את הסגל נעול, והפתיחה
+            לעולם אינה עוקפת את הנעילה של המחזור הבא. הנעילה והפתיחה נאכפות בשרת.
+          </p>
         </Rule>
       </RuleSection>
 

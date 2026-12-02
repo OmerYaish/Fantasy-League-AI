@@ -1,10 +1,10 @@
-﻿"use client";
+"use client";
 
 import { useEffect, useState } from "react";
 
 import Icon from "@/components/ui/Icon";
 import { formatDateTime, formatDurationHe } from "@/lib/time";
-import { transferWindowState, type MatchdaySchedule, type TransferWindowState } from "@/lib/transferWindow";
+import type { MatchdaySchedule, TransferWindowState } from "@/lib/transferWindow";
 
 /** Current time, refreshed every 30 s. null until mounted, so server and client render the same markup. */
 export function useNow(intervalMs = 30_000): number | null {
@@ -47,41 +47,49 @@ function describe(state: TransferWindowState, now: number): Info {
         detail: `נעילה ל${roundLabel(state.matchday)}: ${formatDateTime(state.closesAtMs)} (שעה לפני שריקת הפתיחה הראשונה)`,
       };
     case "closed":
+      return state.opensAtMs !== null
+        ? {
+            tone: "closed",
+            line: `חלון ההעברות סגור · נפתח בעוד ${formatDurationHe(state.opensAtMs - now)}`,
+            targetMs: state.opensAtMs,
+            timeLabel: null,
+            timeMs: null,
+            detail: `נפתח ב${formatDateTime(state.opensAtMs)} (08:00 ביום שאחרי המשחק האחרון של ${roundLabel(state.lockedMatchday)})`,
+          }
+        : {
+            tone: "closed",
+            line: "חלון ההעברות סגור עד המחזור הבא",
+            targetMs: null,
+            timeLabel: state.nextMatchday ? `נעילת ${roundLabel(state.nextMatchday)}` : null,
+            timeMs: state.nextMatchday ? state.nextMatchday.locksAtMs : null,
+            detail: state.message,
+          };
+    case "in_progress":
       return {
         tone: "closed",
-        line: `חלון ההעברות סגור · נפתח בעוד ${formatDurationHe(state.opensAtMs - now)}`,
-        targetMs: state.opensAtMs,
+        line: `חלון ההעברות סגור · ${roundLabel(state.lockedMatchday)} בעיצומו`,
+        targetMs: null,
         timeLabel: null,
         timeMs: null,
-        detail: `נפתח ב${formatDateTime(state.opensAtMs)}`,
-      };
-    case "closed_reopening_unknown":
-      return {
-        tone: "closed",
-        line: "חלון ההעברות סגור · מועד הפתיחה טרם נקבע",
-        targetMs: null,
-        timeLabel: state.nextMatchday ? `נעילת ${roundLabel(state.nextMatchday)}` : null,
-        timeMs: state.nextMatchday ? state.nextMatchday.locksAtMs : null,
-        detail: state.nextMatchday
-          ? `${roundLabel(state.lockedMatchday)} ננעל ב${formatDateTime(state.lockedMatchday.locksAtMs)}. הנעילה של ${roundLabel(state.nextMatchday)}: ${formatDateTime(state.nextMatchday.locksAtMs)}`
-          : `${roundLabel(state.lockedMatchday)} ננעל ב${formatDateTime(state.lockedMatchday.locksAtMs)}`,
+        detail: `${state.message} העריכה תיפתח ב־08:00 ביום שאחרי שכל משחקי המחזור יסתיימו סופית.`,
       };
     case "season_over":
       return { tone: "closed", line: "העונה הסתיימה · אין מחזורים נוספים", targetMs: null, timeLabel: null, timeMs: null, detail: null };
-    case "no_schedule":
-      return { tone: "unknown", line: "לוח המשחקים טרם פורסם, לכן מועד הנעילה אינו ידוע", targetMs: null, timeLabel: null, timeMs: null, detail: null };
+    case "unavailable":
+      return { tone: "unknown", line: "מועד הנעילה אינו ידוע כרגע, לכן העריכה חסומה", targetMs: null, timeLabel: null, timeMs: null, detail: state.message };
+    case "loading":
+      return { tone: "unknown", line: "טוען את מצב חלון ההעברות…", targetMs: null, timeLabel: null, timeMs: null, detail: null };
   }
 }
 
 const TONE: Record<Tone, string> = { open: "bg-pass", closed: "bg-foul", unknown: "bg-ink-400" };
 
 /** Deadline strip: one line with the state and the electric-blue clock; the fine print folds away. */
-export default function TransferCountdown({ schedules }: { schedules: MatchdaySchedule[] }) {
-  const now = useNow();
-  if (now === null) {
+export default function TransferCountdown({ state, now }: { state: TransferWindowState; now: number | null }) {
+  if (now === null || state.kind === "loading") {
     return <div className="skeleton h-14" aria-busy="true" />;
   }
-  const info = describe(transferWindowState(schedules, now), now);
+  const info = describe(state, now);
   const remaining = info.targetMs === null ? null : Math.max(0, Math.floor((info.targetMs - now) / 60_000));
   const pad = (n: number) => String(n).padStart(2, "0");
   return (
@@ -106,7 +114,7 @@ export default function TransferCountdown({ schedules }: { schedules: MatchdaySc
       <div className="space-y-1.5 pb-3 text-sm text-ink-300">
         {info.detail && <p>{info.detail}</p>}
         <p className="text-xs text-ink-400">
-          הספירה לאחור מחושבת לפי מועדי המשחקים (שעון ישראל) ומוצגת לידיעה בלבד; נעילת ההעברות עדיין אינה נאכפת בשרת.
+          מועדי הנעילה והפתיחה נקבעים ונאכפים בשרת לפי מועדי המשחקים ושעון ישראל: נעילה שעה לפני שריקת הפתיחה הראשונה של המחזור, ופתיחה מחדש ב־08:00 ביום שאחרי שהמשחק האחרון הסתיים סופית.
         </p>
       </div>
     </details>

@@ -298,6 +298,11 @@ class FantasyRepository:
         docs = await self._db.players.find({"season_id": season_id, "id": {"$in": player_ids}}).to_list()
         return {d["id"]: from_document(Player, d) for d in docs}
 
+    async def pool_players_by_id(self, season_id: int, player_ids: list[int]) -> dict[int, Player]:
+        """Players of the season's current pool only (what a squad may be saved with)."""
+        docs = await self._db.players.find({"season_id": season_id, "in_pool": True, "id": {"$in": list(player_ids)}}).to_list()
+        return {d["id"]: from_document(Player, d) for d in docs}
+
     async def seasons_with_teams(self) -> list[tuple[int, datetime | None, dict[int, str | None]]]:
         """Every stored season: (season id, earliest round start, {team id: name})."""
         out = []
