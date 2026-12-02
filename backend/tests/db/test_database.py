@@ -22,8 +22,10 @@ class CreateClientTest(unittest.TestCase):
             asyncio.run(client.close())
 
     def test_uri_is_not_exposed_in_settings_repr(self):
-        settings = Settings(_env_file=None, mongodb_uri="mongodb+srv://user:secret@example.net/")
-        self.assertNotIn("secret", repr(settings))
+        settings = Settings(_env_file=None, mongodb_uri="mongodb+srv://user:db-pass-123@example.net/",
+                            google_client_secret="google-pass-456", session_secret="session-pass-789" * 3)
+        for value in ("db-pass-123", "google-pass-456", "session-pass-789"):
+            self.assertNotIn(value, repr(settings))
 
 
 class LifespanTest(unittest.TestCase):

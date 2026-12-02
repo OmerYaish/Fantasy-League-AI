@@ -7,8 +7,10 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from pymongo.errors import ConnectionFailure, PyMongoError
 
+from app.api.auth import router as auth_router
 from app.api.fantasy_data import router as fantasy_data_router
 from app.api.health import router as health_router
+from app.auth.log_redaction import install_access_log_redaction
 from app.core.config import settings
 from app.core.database import DatabaseNotConfiguredError, create_client
 from app.services.fantasy_queries import DataNotSyncedError
@@ -26,6 +28,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             await mongo.close()
 
 
+install_access_log_redaction()  # no OAuth code or state from the sign-in callback in access logs
 app = FastAPI(title=settings.app_name, lifespan=lifespan)
 
 app.add_middleware(
@@ -59,3 +62,4 @@ def database_error(request: Request, exc: PyMongoError) -> JSONResponse:
 
 app.include_router(health_router, prefix="/api")
 app.include_router(fantasy_data_router, prefix="/api")
+app.include_router(auth_router, prefix="/api")

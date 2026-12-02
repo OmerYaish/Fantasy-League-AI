@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 
+import AccountMenu from "@/components/auth/AccountMenu";
 import CompetitionMark from "@/components/ui/CompetitionMark";
 import Icon, { type IconName } from "@/components/ui/Icon";
 
@@ -38,6 +39,7 @@ export default function AppNav() {
       <header className="shell sticky top-0 z-30 border-b border-spark/15">
         <div className="relative mx-auto flex h-14 max-w-7xl items-center justify-between px-3 sm:px-6 lg:h-16">
           <Brand />
+          <div className="flex h-full items-center gap-2 lg:gap-4">
           <nav aria-label="ניווט ראשי" className="hidden h-full items-stretch gap-1 lg:flex">
             {LINKS.map((link) => {
               const active = isActive(pathname, link.href);
@@ -57,6 +59,8 @@ export default function AppNav() {
               );
             })}
           </nav>
+          <AccountMenu />
+          </div>
         </div>
       </header>
       {/* Mobile: bottom tab bar within thumb reach */}

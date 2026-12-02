@@ -24,6 +24,16 @@ class Settings(BaseSettings):
     mongodb_database: str = "fantasy_league"
     mongodb_timeout_ms: int = 5000
 
+    # Google sign-in (OpenID Connect). The client secret and session secret stay server-side; sign-in is
+    # refused until all three of google_client_id, google_client_secret and session_secret are set.
+    app_base_url: str = "http://localhost:3000"  # the origin users browse; redirects and cookies belong to it
+    google_client_id: str | None = None
+    google_client_secret: SecretStr | None = None
+    google_redirect_uri: str | None = None  # default: {app_base_url}/api/auth/google/callback
+    session_secret: SecretStr | None = None  # at least 32 characters; keys the stored session-token hashes
+    session_ttl_days: int = 30
+    cookie_secure: bool | None = None  # default: true when app_base_url is https
+
     # Local-only UEFA portraits (python -m app.cli sync-portraits); served only when the mapping file exists.
     uefa_portraits_enabled: bool = True
     uefa_portraits_dir: Path = Path(__file__).resolve().parents[2] / "data" / "uefa" / "player_portraits"

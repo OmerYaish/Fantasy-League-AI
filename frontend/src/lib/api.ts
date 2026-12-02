@@ -1,7 +1,7 @@
 import type { Fixture, MatchDetail, Player, PlayerDetail, Season, Team } from "./types";
 
-export const API_BASE_URL =
-  process.env.NEXT_PUBLIC_API_BASE_URL ?? "http://localhost:8000";
+// Same origin: next.config.ts proxies /api/* to FastAPI, so cookies and Origin checks just work.
+export const API_BASE_URL = "";
 
 export class ApiError extends Error {
   constructor(

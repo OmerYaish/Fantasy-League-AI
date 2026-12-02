@@ -40,10 +40,13 @@ are not implemented yet.
   layout. No league data exists yet, so the page shows an unavailable state.
 - **Rules** (`/rules`): squad, transfer, scoring and chip rules, with scoring values tested against the
   backend engine.
+- **Accounts** (`/login`): Google-only sign-in (OpenID Connect, PKCE) with server-side sessions; the account
+  is created on the first sign-in. Squads are not yet saved to the account (Step 17C). See
+  [Google sign-in](#google-sign-in).
 
 ## Planned (not implemented)
 
-- User accounts, authentication and saved squads
+- Saved squads per account, matchday locks and transfer baselines (Steps 17C–17D)
 - League persistence (creating/joining real leagues, standings, invitations)
 - Squad optimization and integration of the selected prediction model into recommendations
 - Rules still to be decided: captain/vice-captain multiplier, chip effects, extra-transfer penalties,
@@ -462,12 +465,91 @@ npm run build
 | `MONGODB_URI` | `backend/.env` | unset (required for data endpoints and sync) |
 | `MONGODB_DATABASE`, `MONGODB_TIMEOUT_MS` | `backend/.env` | `fantasy_league`, `5000` |
 | `UEFA_PORTRAITS_ENABLED`, `UEFA_PORTRAITS_DIR` | `backend/.env` | `true`, `backend/data/uefa/player_portraits` (portraits appear only after `sync-portraits`) |
-| `NEXT_PUBLIC_API_BASE_URL` | `frontend/.env.local` | `http://localhost:8000` |
+| `APP_BASE_URL` | `backend/.env` | `http://localhost:3000` (the origin users browse) |
+| `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` | `backend/.env` | unset (sign-in disabled until set) |
+| `GOOGLE_REDIRECT_URI` | `backend/.env` | `{APP_BASE_URL}/api/auth/google/callback` |
+| `SESSION_SECRET` | `backend/.env` | unset (32+ random characters; required for sign-in) |
+| `SESSION_TTL_DAYS`, `COOKIE_SECURE` | `backend/.env` | `30`; Secure cookies automatically when `APP_BASE_URL` is https |
+| `API_PROXY_TARGET` | `frontend/.env.local` | `http://localhost:8000` (FastAPI, server-side proxy target) |
 
-`NEXT_PUBLIC_*` values are inlined at build time; rebuild the frontend after changing them.
+`API_PROXY_TARGET` is read by `next.config.ts` on the server only. The browser calls `/api/*` on the
+application origin and Next.js proxies it to FastAPI, which keeps the session cookie first-party.
+Restart `next dev` after changing it.
 
 Start from `backend/.env.example` and `frontend/.env.example`. `.env` files, `backend/data/` (captured
 UEFA snapshots) and local tooling folders are git-ignored; never commit connection strings or credentials.
+
+## Google sign-in
+
+Sign-in is Google-only: there are no application passwords and no registration form. The backend runs
+the OpenID Connect authorization-code flow with PKCE (`openid email profile` scopes only), verifies the ID
+token with Google's published keys (issuer, audience, expiry, nonce), finds or creates the user by
+Google's stable `sub`, and issues its own session cookie. Google access or refresh tokens are not kept.
+
+**Routes** (all under the application origin through the Next.js proxy):
+
+| Route | Purpose |
+| --- | --- |
+| `GET /api/auth/google/start?next=/matches` | Starts sign-in and redirects to Google. `next` is limited to `/`, `/matches`, `/leagues`, `/rules`. |
+| `GET /api/auth/google/callback` | Google's redirect target: redeems the single-use attempt, verifies the identity, sets the session cookie. |
+| `GET /api/auth/session` | `{ "user": … }` or `{ "user": null }`, for page chrome. |
+| `GET /api/auth/me` | The signed-in user's public profile, or `401`. |
+| `POST /api/auth/logout` | Revokes the session (same-origin requests only). |
+
+Future protected endpoints take the user from the `CurrentUser` dependency (`app/api/auth.py`) and
+protect state-changing requests with `SameOrigin`. They never take a user id from the client.
+
+### Google Cloud Console setup (once)
+
+1. Create (or pick) a Google Cloud project, then open **Google Auth Platform**.
+2. **Branding**: set the app name, a support email and the developer contact email.
+3. **Audience**: choose *External*. While testing, keep the app in *Testing* mode and add your own
+   Google accounts under **Test users**.
+4. **Data access**: add only the `openid`, `.../auth/userinfo.email` and `.../auth/userinfo.profile`
+   scopes. These are non-sensitive scopes, so no verification review is needed.
+5. **Clients → Create client → Web application**:
+   - Authorized JavaScript origins: `http://localhost:3000`
+   - Authorized redirect URIs: `http://localhost:3000/api/auth/google/callback` (exact match:
+     scheme, host, port and path; not port 8000)
+6. Copy the client ID and secret into `backend/.env` yourself (never into chat, code or Git):
+
+```powershell
+GOOGLE_CLIENT_ID=<client id>.apps.googleusercontent.com
+GOOGLE_CLIENT_SECRET=<client secret>
+SESSION_SECRET=<output of the command below>
+```
+
+```powershell
+backend\.venv\Scripts\python.exe -c "import secrets; print(secrets.token_urlsafe(48))"
+```
+
+Restart the backend. Without all three values the sign-in button reports that sign-in is unavailable;
+the rest of the app keeps working.
+
+### Local development vs. production
+
+| | Local development | Production |
+| --- | --- | --- |
+| `APP_BASE_URL` | `http://localhost:3000` | your real https origin (not chosen yet) |
+| Redirect URI in Google Cloud | `http://localhost:3000/api/auth/google/callback` | `https://<your domain>/api/auth/google/callback` |
+| Session cookie | `HttpOnly; SameSite=Lax; Path=/` (no `Secure` on http) | also `Secure` (automatic for https; enforced) |
+| Google app status | *Testing* with listed test users | *In production* after branding review |
+
+FastAPI must sit behind the same origin as the frontend (the Next.js proxy here, or a reverse proxy in
+production); the redirect URI always uses `APP_BASE_URL`, never the backend's own host.
+
+### Personal data stored
+
+MongoDB collections `users`, `sessions` and `auth_transactions`, separate from all football and
+prediction data:
+- `users`: Google `sub` (unique), email and its verified flag, display name (initially from Google),
+  profile-picture URL, `created_at`, `last_login_at`. No passwords and no Google tokens.
+- `sessions`: an HMAC of the session token (keyed by `SESSION_SECRET`), the user id, creation, last-seen
+  and expiry times. Expired sessions are removed by a TTL index; logout deletes the session.
+- `auth_transactions`: one short-lived record per sign-in attempt (hashed state, nonce, PKCE verifier,
+  return page), deleted when used and removed by a TTL index after ten minutes.
+
+Deleting a user later means deleting the `users` document and its `sessions` (indexed by `user_id`).
 
 ## Documentation Map
 

@@ -2,7 +2,8 @@
 
 Documents and filters are round-tripped through BSON, so values behave as they would in MongoDB
 (non-string keys fail, datetimes lose microseconds and tzinfo). Unique indexes are enforced.
-Supported filters: equality, {"$ne": value} and {"$in": [...]}. Supported updates: $set and $setOnInsert.
+Supported filters: equality, {"$ne": value}, {"$in": [...]}, {"$gt": value} and {"$lt": value}.
+Supported updates: $set and $setOnInsert (also through find_one_and_update with upsert).
 Failures can be injected for every operation (FakeDatabase.failure) or for one collection method
 (FakeDatabase.fail_on["players.bulk_write"] = error).
 """
@@ -28,6 +29,12 @@ def _matches(doc: dict[str, Any], query: dict[str, Any]) -> bool:
                 return False
         elif isinstance(condition, dict) and "$in" in condition:
             if value not in condition["$in"]:
+                return False
+        elif isinstance(condition, dict) and "$gt" in condition:
+            if value is None or not value > condition["$gt"]:
+                return False
+        elif isinstance(condition, dict) and "$lt" in condition:
+            if value is None or not value < condition["$lt"]:
                 return False
         elif value != condition:
             return False
@@ -124,6 +131,51 @@ class FakeCollection:
         self._database.check(self.name, "find_one")
         docs = _sort([d for d in self.docs if _matches(d, _bson(query))], sort)
         return copy.deepcopy(docs[0]) if docs else None
+
+    async def find_one_and_update(self, query: dict[str, Any], update: dict[str, Any], upsert: bool = False,
+                                  return_document: Any = False) -> dict[str, Any] | None:
+        """return_document: pymongo.ReturnDocument.AFTER (True) or BEFORE (False)."""
+        self._database.check(self.name, "find_one_and_update")
+        query, update = _bson(query), _bson(update)
+        existing = next((d for d in self.docs if _matches(d, query)), None)
+        if existing is not None:
+            updated = {**existing, **update.get("$set", {})}
+            self._replace(existing, updated)
+            return copy.deepcopy(updated if return_document else existing)
+        if not upsert:
+            return None
+        plain = {k: v for k, v in query.items() if not isinstance(v, dict)}
+        new = {"_id": self._next_id, **plain, **update.get("$setOnInsert", {}), **update.get("$set", {})}
+        self._replace(None, new)
+        self._next_id += 1
+        return copy.deepcopy(_bson(new)) if return_document else None
+
+    async def find_one_and_delete(self, query: dict[str, Any]) -> dict[str, Any] | None:
+        self._database.check(self.name, "find_one_and_delete")
+        query = _bson(query)
+        doc = next((d for d in self.docs if _matches(d, query)), None)
+        if doc is not None:
+            self.docs = [d for d in self.docs if d is not doc]
+        return copy.deepcopy(doc)
+
+    async def update_one(self, query: dict[str, Any], update: dict[str, Any]) -> _Result:
+        self._database.check(self.name, "update_one")
+        query, update = _bson(query), _bson(update)
+        doc = next((d for d in self.docs if _matches(d, query)), None)
+        if doc is None:
+            return _Result()
+        updated = {**doc, **update.get("$set", {})}
+        self._replace(doc, updated)
+        return _Result(matched_count=1, modified_count=int(updated != doc))
+
+    async def delete_one(self, query: dict[str, Any]) -> _Result:
+        self._database.check(self.name, "delete_one")
+        query = _bson(query)
+        doc = next((d for d in self.docs if _matches(d, query)), None)
+        if doc is None:
+            return _Result()
+        self.docs = [d for d in self.docs if d is not doc]
+        return _Result(deleted_count=1)
 
     def find(self, query: dict[str, Any], sort: list[tuple[str, int]] | None = None) -> _Cursor:
         self._database.check(self.name, "find")
