@@ -186,6 +186,23 @@ class MappingFileTest(unittest.TestCase):
             self.assertEqual(PortraitStore(Path(tmp)).urls(SEASON_ID + 1), {})
 
 
+class TrackedMappingTest(unittest.TestCase):
+    """The committed mapping must load without a sync and only point at UEFA's portrait CDN."""
+
+    def test_committed_mapping_loads(self):
+        from app.core.config import settings
+
+        path = mapping_path(settings.uefa_portraits_dir, 12)
+        if not path.exists():
+            self.skipTest("no local portrait mapping")
+        doc = json.loads(path.read_text(encoding="utf-8"))
+        self.assertEqual(doc["sport5_season_id"], 12)
+        urls = PortraitStore(settings.uefa_portraits_dir).urls(12)
+        self.assertEqual(len(urls), doc["summary"]["portraits_shown"])
+        self.assertTrue(all(isinstance(pid, int) for pid in urls))
+        self.assertTrue(all(u.startswith("https://img.uefa.com/imgml/TP/players/") and ".jpg" in u for u in urls.values()))
+
+
 class ApiTest(unittest.TestCase):
     def setUp(self):
         db = FakeDatabase()

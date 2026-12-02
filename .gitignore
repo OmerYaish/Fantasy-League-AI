@@ -29,8 +29,14 @@ Thumbs.db
 *.tmp
 tmp/
 
-# Third-party data snapshots (not redistributed)
-backend/data/
+# Third-party data snapshots (not redistributed). Everything under backend/data/ stays ignored except the
+# UEFA portrait mapping (Sport5 player id -> UEFA image URL; no images), kept so portraits work without a sync.
+backend/data/*
+!backend/data/uefa/
+backend/data/uefa/*
+!backend/data/uefa/player_portraits/
+backend/data/uefa/player_portraits/*
+!backend/data/uefa/player_portraits/season_12.json
 
 # Local tooling (Claude Code preview configuration)
 .claude/
