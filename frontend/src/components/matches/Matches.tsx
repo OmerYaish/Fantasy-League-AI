@@ -4,6 +4,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 
 import DetailsPanel from "@/components/myteam/DetailsPanel";
 import { useNow } from "@/components/myteam/TransferCountdown";
+import Icon from "@/components/ui/Icon";
 import { api } from "@/lib/api";
 import { groupByDate, matchdayDateRange, matchStatus, orderedRounds } from "@/lib/matches";
 import type { Fixture, Season, Team } from "@/lib/types";
@@ -19,6 +20,11 @@ interface Data {
 }
 
 type LoadState = { status: "loading" } | { status: "ready"; data: Data } | { status: "error"; message: string };
+
+/** Sets the digits of a heading as isolated tabular figures. */
+function withNums(text: string) {
+  return text.split(/(\d+)/).map((part, i) => (/^\d+$/.test(part) ? <span key={i} className="num text-[0.8em] font-bold">{part}</span> : part));
+}
 
 function count(n: number, one: string, many: string) {
   return n === 1 ? one : `${n} ${many}`;
@@ -51,22 +57,28 @@ export default function Matches() {
     [data, selectedRoundId],
   );
   const groups = useMemo(() => groupByDate(roundFixtures), [roundFixtures]);
+  const finishedRounds = useMemo(() => {
+    const byRound = new Map<number, boolean>();
+    for (const f of data?.fixtures ?? []) byRound.set(f.round_id, (byRound.get(f.round_id) ?? true) && f.is_finished);
+    return new Set([...byRound].filter(([, done]) => done).map(([id]) => id));
+  }, [data]);
   const closeDetails = useCallback(() => setOpenId(null), []);
 
   if (state.status === "error") {
     return (
       <section className="space-y-4">
-        <h1 className="text-3xl font-extrabold tracking-tight">משחקים</h1>
-        <div role="alert" className="panel rounded-3xl p-6 text-center">
-          <p className="font-semibold text-rose-200">לא ניתן לטעון את לוח המשחקים</p>
-          <p className="mt-1 text-sm text-slate-400">{state.message}</p>
+        <h1 className="page-title">משחקים</h1>
+        <div role="alert" className="sheet p-6 text-center">
+          <Icon name="alert" className="mx-auto h-8 w-8 text-foul" />
+          <p className="display mt-3 text-4xl">לא ניתן לטעון את לוח המשחקים</p>
+          <p className="mt-2 text-sm text-ink-300">{state.message}</p>
           <button
             type="button"
             onClick={() => {
               setState({ status: "loading" });
               setAttempt((n) => n + 1);
             }}
-            className="mt-4 rounded-xl bg-royal-500 px-5 py-2 text-sm font-semibold text-white hover:bg-royal-400"
+            className="btn btn-primary mt-5"
           >
             ניסיון נוסף
           </button>
@@ -78,11 +90,11 @@ export default function Matches() {
   if (!data || selectedRoundId === null) {
     return (
       <section className="space-y-4" aria-busy="true" aria-label="טוען את לוח המשחקים">
-        <h1 className="text-3xl font-extrabold tracking-tight">משחקים</h1>
-        <div className="panel h-40 animate-pulse rounded-3xl" />
+        <h1 className="page-title">משחקים</h1>
+        <div className="skeleton h-40" />
         <div className="grid gap-3 md:grid-cols-2">
           {Array.from({ length: 6 }, (_, i) => (
-            <div key={i} className="panel h-28 animate-pulse rounded-2xl" />
+            <div key={i} className="skeleton h-28" />
           ))}
         </div>
       </section>
@@ -98,33 +110,36 @@ export default function Matches() {
   const open = openId === null ? undefined : roundFixtures.find((f) => f.id === openId);
 
   return (
-    <section className="space-y-4">
-      <h1 className="text-3xl font-extrabold tracking-tight">משחקים</h1>
+    <section className="space-y-5">
+      <h1 className="page-title">משחקים</h1>
       <MatchdayNav
         rounds={rounds}
         selectedId={selectedRoundId}
         currentId={data.season.current_round_id}
         dateRange={matchdayDateRange(selectedRound, roundFixtures)}
         summary={summary}
+        finishedIds={finishedRounds}
         onSelect={(id) => {
           setRoundId(id);
           setOpenId(null);
         }}
       />
 
-      <div className={`grid gap-4 ${open ? "lg:grid-cols-[minmax(0,1fr)_26rem]" : ""}`}>
-        <div className="min-w-0 space-y-5">
+      <div className={`grid gap-6 ${open ? "lg:grid-cols-[minmax(0,1fr)_27rem]" : ""}`}>
+        <div className={`min-w-0 space-y-8 ${open ? "" : "lg:mx-auto lg:w-full lg:max-w-3xl"}`}>
           {groups.length === 0 ? (
-            <div className="panel rounded-3xl p-6 text-center text-sm text-slate-400">לא נמצאו משחקים למחזור זה בנתונים.</div>
+            <div className="rounded-md border border-ink-700 px-6 py-10 text-center">
+              <Icon name="matches" className="mx-auto h-8 w-8 text-ink-500" />
+              <p className="mt-2 font-semibold">לא נמצאו משחקים למחזור זה בנתונים.</p>
+            </div>
           ) : (
             groups.map((g) => (
               <section key={g.key} aria-labelledby={`day-${g.key}`}>
-                <h2 id={`day-${g.key}`} className="mb-2 flex items-center gap-2 text-sm font-bold text-slate-200">
-                  <span className="h-4 w-1 rounded-full bg-royal-500" aria-hidden />
-                  {g.label}
-                  <span className="text-xs font-medium text-slate-500">· {count(g.fixtures.length, "משחק אחד", "משחקים")}</span>
+                <h2 id={`day-${g.key}`} className="mb-2 flex items-baseline justify-between gap-3 px-1">
+                  <span className="text-lg font-extrabold">{withNums(g.label)}</span>
+                  <span className="text-sm text-ink-300">{count(g.fixtures.length, "משחק אחד", "משחקים")}</span>
                 </h2>
-                <ul className={`grid gap-2.5 ${open ? "xl:grid-cols-1" : "md:grid-cols-2"}`}>
+                <ul className="surface divide-y divide-ink-700/80 overflow-hidden rounded-md border border-ink-700">
                   {g.fixtures.map((f) => (
                     <li key={f.id}>
                       <MatchCard
@@ -141,7 +156,7 @@ export default function Matches() {
               </section>
             ))
           )}
-          <p className="text-center text-xs text-slate-500">כל המועדים מוצגים בשעון ישראל. הקבוצה הימנית בכל משחק היא המארחת.</p>
+          <p className="text-center text-xs text-ink-400">כל המועדים מוצגים בשעון ישראל. הקבוצה הימנית בכל משחק היא המארחת.</p>
         </div>
 
         {open && (

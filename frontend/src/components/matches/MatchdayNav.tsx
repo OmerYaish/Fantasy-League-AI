@@ -1,30 +1,16 @@
+﻿import Icon from "@/components/ui/Icon";
 import type { Round } from "@/lib/types";
 
-function Chevron({ dir }: { dir: "right" | "left" }) {
-  return (
-    <svg viewBox="0 0 20 20" aria-hidden className="h-5 w-5">
-      <path
-        d={dir === "right" ? "M7.5 4.5 13 10l-5.5 5.5" : "M12.5 4.5 7 10l5.5 5.5"}
-        fill="none"
-        stroke="currentColor"
-        strokeWidth="2"
-        strokeLinecap="round"
-        strokeLinejoin="round"
-      />
-    </svg>
-  );
-}
+const arrowClass = "btn btn-ghost h-11 w-11 shrink-0 rounded-full p-0";
 
-const arrowClass =
-  "flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl bg-white/5 text-white ring-1 ring-white/10 transition-colors hover:bg-white/10 disabled:cursor-not-allowed disabled:opacity-30";
-
-/** Matchday switcher: previous/next arrows (RTL: previous on the right) and one tab per matchday. */
+/** Matchday selector: previous/next arrows (RTL: previous on the right) over a strip of numbered matchdays. Played matchdays recede. */
 export default function MatchdayNav({
   rounds,
   selectedId,
   currentId,
   dateRange,
   summary,
+  finishedIds,
   onSelect,
 }: {
   rounds: Round[];
@@ -32,6 +18,8 @@ export default function MatchdayNav({
   currentId: number;
   dateRange: string | null;
   summary: string;
+  /** Matchdays whose every match has finished: stamped as played. */
+  finishedIds?: Set<number>;
   onSelect: (roundId: number) => void;
 }) {
   const position = rounds.findIndex((r) => r.id === selectedId);
@@ -40,52 +28,53 @@ export default function MatchdayNav({
   const next = position >= 0 && position < rounds.length - 1 ? rounds[position + 1] : undefined;
 
   return (
-    <nav aria-label="בחירת מחזור" className="panel overflow-hidden rounded-3xl">
-      <div className="flex items-center gap-3 bg-gradient-to-bl from-royal-600/35 via-transparent to-transparent p-3 sm:p-4">
+    <nav aria-label="בחירת מחזור" className="space-y-3">
+      <div className="flex items-center gap-3">
         <button type="button" className={arrowClass} disabled={!prev} onClick={() => prev && onSelect(prev.id)} aria-label="המחזור הקודם">
-          <Chevron dir="right" />
+          <Icon name="back" className="h-5 w-5" />
         </button>
         <div className="min-w-0 flex-1 text-center">
-          <p className="text-xs font-semibold text-royal-400">ליגת האלופות · שלב הליגה</p>
-          <h2 className="mt-0.5 text-2xl font-extrabold leading-tight sm:text-3xl">
-            מחזור <span className="tabular-nums">{selected?.index ?? "—"}</span>
-            <span className="ms-1 text-base font-semibold text-slate-400">
-              / <span className="tabular-nums">{rounds.length}</span>
+          <h2 className="text-2xl font-extrabold">
+            מחזור <span className="num">{selected?.index ?? "—"}</span>
+            <span className="ms-2 text-base font-semibold text-ink-300">
+              מתוך <span className="num">{rounds.length}</span>
             </span>
           </h2>
-          <p className="mt-1 flex flex-wrap items-center justify-center gap-x-2 gap-y-1 text-xs text-slate-300 sm:text-sm">
-            {dateRange && <span className="rounded-full bg-white/10 px-2 py-0.5 font-semibold tabular-nums text-white">{dateRange}</span>}
+          <p className="mt-1 flex flex-wrap items-center justify-center gap-x-2 text-sm text-ink-300">
+            {dateRange && <span className="num font-semibold text-snow">{dateRange}</span>}
+            {dateRange && <span aria-hidden className="text-ink-500">·</span>}
             <span>{summary}</span>
             {selectedId === currentId && (
-              <span className="rounded-full bg-accent/15 px-2 py-0.5 text-[11px] font-bold text-accent">המחזור הנוכחי</span>
+              <>
+                <span aria-hidden className="text-ink-500">·</span>
+                <span className="font-semibold text-spark-hi">המחזור הנוכחי</span>
+              </>
             )}
           </p>
         </div>
         <button type="button" className={arrowClass} disabled={!next} onClick={() => next && onSelect(next.id)} aria-label="המחזור הבא">
-          <Chevron dir="left" />
+          <Icon name="back" className="h-5 w-5 rotate-180" />
         </button>
       </div>
-      <ol className="grid grid-cols-8 gap-1.5 border-t border-white/10 p-2 sm:gap-2 sm:p-3">
+      <ol className="grid grid-cols-8 border-b border-ink-700">
         {rounds.map((r) => {
           const isSelected = r.id === selectedId;
           const isCurrent = r.id === currentId;
+          const done = finishedIds?.has(r.id) ?? false;
           return (
             <li key={r.id}>
               <button
                 type="button"
                 onClick={() => onSelect(r.id)}
                 aria-current={isSelected ? "true" : undefined}
-                aria-label={`מחזור ${r.index ?? ""}${isCurrent ? " (המחזור הנוכחי)" : ""}`}
-                className={`relative flex h-11 w-full items-center justify-center rounded-xl text-sm font-bold tabular-nums transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-royal-400 ${
-                  isSelected
-                    ? "bg-royal-500 text-white shadow-lg shadow-royal-600/40"
-                    : "bg-white/[0.04] text-slate-300 ring-1 ring-white/10 hover:bg-white/10 hover:text-white"
+                aria-label={`מחזור ${r.index ?? ""}${isCurrent ? " (המחזור הנוכחי)" : ""}${done ? " (הסתיים)" : ""}`}
+                className={`num relative flex h-12 w-full flex-col items-center justify-center text-lg font-bold transition-colors ${
+                  isSelected ? "text-snow" : done ? "text-ink-400 hover:text-snow" : "text-ink-200 hover:text-snow"
                 }`}
               >
                 {r.index ?? "?"}
-                {isCurrent && (
-                  <span aria-hidden className={`absolute top-1.5 end-1.5 h-1.5 w-1.5 rounded-full ${isSelected ? "bg-white" : "bg-accent"}`} />
-                )}
+                {isCurrent && !isSelected && <span aria-hidden className="absolute bottom-1.5 h-1 w-1 rounded-full bg-spark" />}
+                {isSelected && <span aria-hidden className="absolute inset-x-2 -bottom-px h-[3px] rounded-full bg-spark" />}
               </button>
             </li>
           );

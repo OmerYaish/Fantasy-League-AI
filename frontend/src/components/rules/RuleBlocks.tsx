@@ -1,16 +1,19 @@
-// Small presentational pieces shared by the Rules page sections.
+﻿// Small presentational pieces shared by the Rules page sections.
+
+import Icon from "@/components/ui/Icon";
 
 export type RuleStatus = "verified" | "approved" | "confirm" | "planned";
 
 const STATUS: Record<RuleStatus, { label: string; className: string }> = {
-  verified: { label: "מאומת", className: "bg-accent/15 text-accent" },
-  approved: { label: "החלטה מאושרת", className: "bg-royal-500/20 text-royal-400" },
-  confirm: { label: "טעון אישור", className: "bg-amber-400/15 text-amber-200" },
-  planned: { label: "מתוכנן", className: "bg-white/10 text-slate-300" },
+  verified: { label: "מאומת", className: "text-pass" },
+  approved: { label: "החלטה מאושרת", className: "text-spark" },
+  confirm: { label: "טעון אישור", className: "text-amber" },
+  planned: { label: "מתוכנן", className: "text-ink-300" },
 };
 
+/** Rule status, stamped onto the rule. */
 export function StatusBadge({ status }: { status: RuleStatus }) {
-  return <span className={`shrink-0 rounded-full px-2 py-0.5 text-[11px] font-bold ${STATUS[status].className}`}>{STATUS[status].label}</span>;
+  return <span className={`stamp shrink-0 ${STATUS[status].className}`}>{STATUS[status].label}</span>;
 }
 
 export const STATUS_LEGEND: { status: RuleStatus; text: string }[] = [
@@ -20,10 +23,9 @@ export const STATUS_LEGEND: { status: RuleStatus; text: string }[] = [
   { status: "planned", text: "יכולת עתידית שטרם מומשה" },
 ];
 
-/** A collapsible rules section with an anchor for the section navigation. */
+/** A collapsible rules chapter with an anchor for the section navigation. `letter` is kept for callers but not shown. */
 export function RuleSection({
   id,
-  letter,
   title,
   summary,
   children,
@@ -35,20 +37,17 @@ export function RuleSection({
   children: React.ReactNode;
 }) {
   return (
-    <details id={id} open className="panel group scroll-mt-24 overflow-hidden rounded-3xl">
-      <summary className="flex cursor-pointer list-none items-center gap-3 p-4 hover:bg-white/[0.03] focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-royal-400 sm:p-5 [&::-webkit-details-marker]:hidden">
-        <span aria-hidden className="flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl bg-gradient-to-b from-royal-500 to-royal-600 text-lg font-extrabold text-white shadow-lg shadow-royal-600/30">
-          {letter}
-        </span>
+    <details id={id} open className="group scroll-mt-24 border-t border-ink-700 first:border-t-0">
+      <summary className="flex min-h-16 cursor-pointer list-none items-center gap-4 py-5 [&::-webkit-details-marker]:hidden">
         <span className="min-w-0 flex-1">
-          <span className="block text-lg font-extrabold sm:text-xl">{title}</span>
-          <span className="block text-xs text-slate-400 sm:text-sm">{summary}</span>
+          <span className="block text-2xl font-extrabold">{title}</span>
+          <span className="mt-1 block text-sm text-ink-300">{summary}</span>
         </span>
-        <svg viewBox="0 0 20 20" aria-hidden className="h-5 w-5 shrink-0 text-slate-400 transition-transform group-open:rotate-180">
-          <path d="M5 7.5 10 12.5 15 7.5" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
-        </svg>
+        <span className="flex h-9 w-9 items-center justify-center rounded-full border border-ink-600 text-ink-300 transition-colors group-hover:border-ink-400 group-hover:text-snow">
+          <Icon name="chevron" className="h-4 w-4 transition-transform group-open:rotate-180" />
+        </span>
       </summary>
-      <div className="space-y-4 border-t border-white/10 p-4 text-sm leading-relaxed text-slate-200 sm:p-5">{children}</div>
+      <div className="max-w-[46rem] space-y-4 pb-8 text-body leading-relaxed text-ink-200">{children}</div>
     </details>
   );
 }
@@ -56,12 +55,12 @@ export function RuleSection({
 /** One rule statement with its status. */
 export function Rule({ status, title, children }: { status: RuleStatus; title: string; children?: React.ReactNode }) {
   return (
-    <div className="rounded-2xl bg-white/[0.03] p-3 ring-1 ring-white/10">
-      <div className="flex items-start justify-between gap-2">
-        <h3 className="font-bold text-white">{title}</h3>
+    <div className="border-b border-ink-700 pb-3 last:border-b-0 last:pb-0">
+      <div className="flex items-start justify-between gap-3">
+        <h3 className="font-bold text-snow">{title}</h3>
         <StatusBadge status={status} />
       </div>
-      {children && <div className="mt-1.5 space-y-1.5 text-slate-300">{children}</div>}
+      {children && <div className="mt-1.5 max-w-[68ch] space-y-1.5 text-ink-200">{children}</div>}
     </div>
   );
 }
@@ -69,12 +68,12 @@ export function Rule({ status, title, children }: { status: RuleStatus; title: s
 /** A worked example, collapsed by default. */
 export function Example({ title, children }: { title: string; children: React.ReactNode }) {
   return (
-    <details className="group/ex rounded-2xl bg-royal-500/[0.07] ring-1 ring-royal-400/20">
-      <summary className="flex cursor-pointer list-none items-center gap-2 px-3 py-2.5 text-sm font-semibold text-royal-400 focus:outline-none focus-visible:ring-2 focus-visible:ring-royal-400 [&::-webkit-details-marker]:hidden">
-        <span aria-hidden className="text-base leading-none transition-transform group-open/ex:rotate-45">+</span>
+    <details className="group/ex rounded-md bg-ink-850">
+      <summary className="flex min-h-11 cursor-pointer list-none items-center gap-2 px-3 py-2 text-sm font-bold text-snow hover:bg-ink-800 [&::-webkit-details-marker]:hidden">
+        <Icon name="plus" className="h-4 w-4 text-ink-300 transition-transform group-open/ex:rotate-45" />
         דוגמה: {title}
       </summary>
-      <div className="space-y-1.5 px-3 pb-3 text-slate-200">{children}</div>
+      <div className="space-y-2 px-3 pb-3 text-ink-200">{children}</div>
     </details>
   );
 }
@@ -82,16 +81,20 @@ export function Example({ title, children }: { title: string; children: React.Re
 /** "שורה ........ +4" lines for a worked calculation. */
 export function Calc({ rows, total }: { rows: [string, string][]; total: string }) {
   return (
-    <dl className="rounded-xl bg-navy-950/60 p-2.5 text-sm">
+    <dl className="rounded-md bg-ink-950 p-3 text-sm">
       {rows.map(([label, value]) => (
         <div key={label} className="flex justify-between gap-3 py-0.5">
-          <dt className="text-slate-300">{label}</dt>
-          <dd className="tabular-nums font-semibold" dir="ltr">{value}</dd>
+          <dt className="text-ink-200">{label}</dt>
+          <dd className="num text-base font-semibold" dir="ltr">
+            {value}
+          </dd>
         </div>
       ))}
-      <div className="mt-1 flex justify-between gap-3 border-t border-white/10 pt-1.5 font-extrabold">
+      <div className="mt-1.5 flex items-center justify-between gap-3 border-t border-ink-600 pt-2 font-extrabold">
         <dt>סה״כ</dt>
-        <dd className="tabular-nums" dir="ltr">{total}</dd>
+        <dd className="num text-xl text-white" dir="ltr">
+          {total}
+        </dd>
       </div>
     </dl>
   );

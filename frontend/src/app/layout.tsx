@@ -1,26 +1,27 @@
-import type { Metadata } from "next";
-import { Rubik } from "next/font/google";
+import type { Metadata, Viewport } from "next";
+import { Assistant } from "next/font/google";
 
 import AppNav from "@/components/layout/AppNav";
 
 import "./globals.css";
 
-const rubik = Rubik({
-  variable: "--font-rubik",
-  subsets: ["hebrew", "latin"],
-});
+const assistant = Assistant({ variable: "--font-assistant", subsets: ["hebrew", "latin"] });
 
 export const metadata: Metadata = {
-  title: "פנטזי ליגת האלופות",
-  description: "משחק פנטזי של ליגת האלופות עם תחזיות לשחקנים ואופטימיזציה של הרכב.",
+  title: "Fantasy League AI · פנטזי ליגת האלופות",
+  description: "משחק פנטזי עצמאי של ליגת האלופות: בניית סגל, העברות, משחקים, ליגות וחוקים.",
+};
+
+export const viewport: Viewport = {
+  themeColor: "#0f2a8a",
 };
 
 export default function RootLayout({ children }: LayoutProps<"/">) {
   return (
-    <html lang="he" dir="rtl" className={`${rubik.variable} h-full antialiased`}>
+    <html lang="he" dir="rtl" className={`${assistant.variable} h-full antialiased`}>
       <body className="flex min-h-full flex-col">
         <AppNav />
-        <main className="mx-auto w-full max-w-7xl flex-1 px-4 pb-24 pt-4 sm:px-6 lg:pb-10">{children}</main>
+        <main className="mx-auto w-full max-w-7xl flex-1 px-3 pb-28 pt-5 sm:px-6 lg:pb-12 lg:pt-8">{children}</main>
       </body>
     </html>
   );

@@ -1,55 +1,445 @@
-@import "tailwindcss";
+﻿@import "tailwindcss";
 
+/*
+ * Night Final design system.
+ * Ground: midnight navy. Royal blue carries action and selection, electric blue carries highlights,
+ * white carries text. Green is the pitch and success only. Hierarchy comes from type, spacing and
+ * hairline rules, not from boxes, glows or ornaments.
+ */
 @theme inline {
-  --font-sans: var(--font-rubik), "Segoe UI", Arial, sans-serif;
+  --font-sans: var(--font-assistant), "Segoe UI", Arial, sans-serif;
 
-  --color-navy-950: #050b18;
-  --color-navy-900: #0a1428;
-  --color-navy-850: #0d1a33;
-  --color-navy-800: #12213f;
-  --color-navy-700: #1a2d55;
-  --color-navy-600: #26406f;
-  --color-royal-600: #1f4fd8;
-  --color-royal-500: #2f6bff;
-  --color-royal-400: #5b8cff;
-  --color-pitch-900: #0b3a22;
-  --color-pitch-800: #0f4a2c;
-  --color-pitch-700: #145a35;
-  --color-accent: #3ddc84;
-  --color-gold: #f5c542;
+  /* Night ramp: midnight to mist. Each step is bluer than a neutral grey, so surfaces read as night sky. */
+  --color-ink-950: #030817;
+  --color-ink-900: #06102c;
+  --color-ink-850: #0a1a44;
+  --color-ink-800: #0f2356;
+  --color-ink-700: #1b3170;
+  --color-ink-600: #26418a;
+  --color-ink-500: #3a57a6;
+  --color-ink-400: #7b90c8;
+  --color-ink-300: #a9b9e2;
+  --color-ink-200: #d4def6;
+
+  /* Royal: the shell, surface bands and the primary action. */
+  --color-royal-950: #061442;
+  --color-royal-900: #0b2170;
+  --color-royal-800: #1032a3;
+  --color-royal-700: #1747d1;
+  --color-royal-600: #2563f0;
+  --color-royal-500: #4580ff;
+
+  --color-snow: #ffffff;
+  --color-snow-dim: #c9d6f2;
+  /* Electric: highlights, selection and the deadline clock. Sky: the light accent for quiet highlights. */
+  --color-spark: #5ea8ff;
+  --color-spark-hi: #93c5ff;
+  --color-sky: #c7ddff;
+  --color-foul: #ff5c6c;
+  --color-pass: #3ddc97;
+  --color-amber: #ffb547;
+
+  /* Pitch turf: the only green surface in the product. */
+  --color-grass-950: #071d10;
+  --color-grass-900: #0c2e19;
+  --color-grass-800: #144224;
+  --color-grass-700: #194d2b;
+
+  /* Three radii only: controls, panels, the dialog and the pitch. */
+  --radius-sm: 6px;
+  --radius-md: 10px;
+  --radius-lg: 16px;
+  --radius-plate: var(--radius-md);
+
+  /* Type steps added to Tailwind's scale: 11px labels, 15px reading text, 28px figures. */
+  --text-2xs: 0.6875rem;
+  --text-2xs--line-height: 1.35;
+  --text-body: 0.9375rem;
+  --text-body--line-height: 1.6;
+  --text-figure: 1.75rem;
+  --text-figure--line-height: 1;
+
+  --ease-out-expo: cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+:root {
+  color-scheme: dark;
+  accent-color: var(--color-spark);
 }
 
 body {
-  background:
-    radial-gradient(1200px 500px at 50% -120px, rgba(47, 107, 255, 0.22), transparent 70%),
-    var(--color-navy-950);
-  color: #e8eef8;
+  background-color: var(--color-ink-900);
+  /* Night sky: royal haze at the top settling into midnight. One tonal transition, no glow. */
+  background-image: linear-gradient(to bottom, #0c1d5a 0, #081644 220px, var(--color-ink-900) 560px, #040b22 100%);
+  background-attachment: fixed;
+  background-repeat: no-repeat;
+  color: var(--color-snow);
   font-family: var(--font-sans);
 }
 
-/* Surfaces (a utility, so responsive variants such as lg:panel work) */
-@utility panel {
-  background: linear-gradient(180deg, rgba(26, 45, 85, 0.55), rgba(13, 26, 51, 0.85));
-  border: 1px solid rgba(120, 160, 255, 0.14);
-  box-shadow: 0 10px 30px -12px rgba(0, 0, 0, 0.6), inset 0 1px 0 rgba(255, 255, 255, 0.04);
+::selection {
+  background: var(--color-spark);
+  color: var(--color-ink-950);
 }
 
-/* Pitch: mown stripes under a soft floodlight. */
-.pitch {
-  background:
-    radial-gradient(120% 80% at 50% 0%, rgba(255, 255, 255, 0.10), transparent 60%),
-    repeating-linear-gradient(
-      to bottom,
-      var(--color-pitch-800) 0,
-      var(--color-pitch-800) 10%,
-      var(--color-pitch-700) 10%,
-      var(--color-pitch-700) 20%
-    );
+* {
+  scrollbar-color: var(--color-ink-500) transparent;
+  scrollbar-width: thin;
 }
 
-/* Numbers (points, times) keep their own left-to-right order inside RTL text. */
+:focus-visible {
+  outline: 2px solid var(--color-spark);
+  outline-offset: 2px;
+}
+
+a {
+  text-underline-offset: 3px;
+}
+
+/* Numbers (points, times, scores) keep left-to-right order inside RTL text. */
 .num {
   direction: ltr;
   unicode-bidi: isolate;
   font-variant-numeric: tabular-nums;
+}
+
+/* Headings: the body face, heavier and tighter. Hierarchy comes from size and weight. */
+@utility display {
+  font-weight: 800;
+  line-height: 1.15;
+  letter-spacing: -0.01em;
+}
+
+/* A sheet: one step up the night ramp, hairline edge, soft corners. */
+@utility sheet {
+  background-color: color-mix(in oklab, var(--color-ink-850) 92%, transparent);
+  border: 1px solid var(--color-ink-700);
+  border-radius: var(--radius-plate);
+}
+
+/* Tag: a small quiet label (position, matchday). Plain type, no container. */
+@utility tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  font-size: 0.75rem;
+  font-weight: 700;
+  line-height: 1.35;
+}
+
+/* Status: a state written next to the thing it describes, led by a small dot in the state's colour. */
+@utility stamp {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  font-size: 0.75rem;
+  font-weight: 700;
+  line-height: 1.35;
+  white-space: nowrap;
+  &::before {
+    content: "";
+    width: 0.4rem;
+    height: 0.4rem;
+    border-radius: 9999px;
+    background-color: currentColor;
+    flex-shrink: 0;
+  }
+}
+
+@utility btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.45rem;
+  min-height: 2.75rem;
+  border-radius: var(--radius-plate);
+  padding: 0.5rem 1rem;
+  font-size: 0.9375rem;
+  font-weight: 800;
+  transition:
+    background-color 160ms var(--ease-out-expo),
+    color 160ms var(--ease-out-expo),
+    border-color 160ms var(--ease-out-expo),
+    transform 120ms var(--ease-out-expo);
+  &:active:not(:disabled) {
+    transform: translateY(1px);
+  }
+  &:disabled {
+    cursor: not-allowed;
+  }
+}
+
+@utility btn-primary {
+  background-color: var(--color-royal-600);
+  color: #fff;
+  &:hover:not(:disabled) {
+    background-color: var(--color-royal-500);
+  }
+  &:disabled {
+    background-color: var(--color-ink-700);
+    color: var(--color-ink-400);
+  }
+}
+
+@utility btn-ghost {
+  border: 1px solid var(--color-ink-600);
+  color: var(--color-snow);
+  &:hover:not(:disabled) {
+    border-color: var(--color-ink-400);
+    background-color: var(--color-ink-800);
+  }
+  &:disabled {
+    color: var(--color-ink-500);
+    border-color: var(--color-ink-700);
+  }
+}
+
+@utility btn-danger {
+  border: 1px solid color-mix(in oklab, var(--color-foul) 55%, transparent);
+  color: var(--color-foul);
+  &:hover:not(:disabled) {
+    background-color: color-mix(in oklab, var(--color-foul) 12%, transparent);
+  }
+  &:disabled {
+    opacity: 0.4;
+  }
+}
+
+/* Form field */
+@utility field {
+  width: 100%;
+  min-height: 2.75rem;
+  border-radius: var(--radius-plate);
+  border: 1px solid var(--color-ink-600);
+  background-color: var(--color-ink-950);
+  padding: 0.5rem 0.75rem;
+  font-size: 0.9375rem;
+  color: var(--color-snow);
+  &::placeholder {
+    color: var(--color-ink-400);
+  }
+  &:hover {
+    border-color: var(--color-ink-500);
+  }
+  &:focus {
+    outline: none;
+    border-color: var(--color-spark);
+    box-shadow: 0 0 0 1px var(--color-spark);
+  }
+}
+
+/* Notices: full border plus tint, never a side bar. */
+@utility notice {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.6rem;
+  border-radius: var(--radius-plate);
+  border: 1px solid;
+  padding: 0.6rem 0.8rem;
+  font-size: 0.875rem;
+  line-height: 1.5;
+}
+@utility notice-error {
+  border-color: color-mix(in oklab, var(--color-foul) 45%, transparent);
+  background-color: color-mix(in oklab, var(--color-foul) 10%, transparent);
+  color: #ffd9d9;
+}
+@utility notice-ok {
+  border-color: color-mix(in oklab, var(--color-pass) 40%, transparent);
+  background-color: color-mix(in oklab, var(--color-pass) 9%, transparent);
+  color: #d4f6e4;
+}
+@utility notice-warn {
+  border-color: color-mix(in oklab, var(--color-amber) 45%, transparent);
+  background-color: color-mix(in oklab, var(--color-amber) 9%, transparent);
+  color: #fde6c8;
+}
+@utility notice-info {
+  border-color: var(--color-ink-600);
+  background-color: var(--color-ink-850);
+  color: var(--color-ink-200);
+}
+
+/*
+ * Pitch: the only green surface. Twelve mown bands, a fine grain so the turf never reads as flat fill,
+ * two soft floodlight pools from the stands and the touchline margin falling into shadow.
+ */
+.pitch {
+  background-color: var(--color-grass-800);
+  background-image:
+    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.85' numOctaves='2' stitchTiles='stitch'/%3E%3CfeColorMatrix values='0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 .6 0'/%3E%3C/filter%3E%3Crect width='160' height='160' filter='url(%23n)' opacity='.32'/%3E%3C/svg%3E"),
+    radial-gradient(55% 38% at 18% 0%, rgba(240, 255, 230, 0.12), transparent 70%),
+    radial-gradient(55% 38% at 82% 0%, rgba(240, 255, 230, 0.12), transparent 70%),
+    radial-gradient(110% 80% at 50% 46%, transparent 52%, rgba(3, 16, 8, 0.6)),
+    repeating-linear-gradient(
+      to bottom,
+      var(--color-grass-800) 0,
+      var(--color-grass-800) 8.333%,
+      var(--color-grass-700) 8.333%,
+      var(--color-grass-700) 16.666%
+    );
+}
+
+/* Page title: the body face at its largest step. */
+@utility page-title {
+  font-size: 2rem;
+  font-weight: 800;
+  line-height: 1.15;
+  letter-spacing: -0.015em;
+  @media (width >= 40rem) {
+    font-size: 2.5rem;
+  }
+}
+
+/* Shell: the navigation bar, royal on the reading side fading to midnight. */
+@utility shell {
+  background-image: linear-gradient(to left, var(--color-royal-900), var(--color-royal-950) 55%, #050f33);
+}
+
+/* Band: header of a surface (drawer, modal, league, match sheet). A short royal-to-midnight fall. */
+@utility band {
+  background-image: linear-gradient(160deg, var(--color-royal-800) 0%, var(--color-royal-900) 45%, var(--color-royal-950) 100%);
+}
+
+/* Surface: a panel that holds a list (fixture board, standings). A faint top-lit step above the ground. */
+@utility surface {
+  background-image: linear-gradient(to bottom, var(--color-ink-850), color-mix(in oklab, var(--color-ink-850) 55%, var(--color-ink-900)));
+}
+
+/* Lift: hover feedback for rows and cards that open something. */
+@utility lift {
+  transition:
+    background-color 160ms var(--ease-out-expo),
+    border-color 160ms var(--ease-out-expo);
+  &:hover {
+    background-color: var(--color-ink-800);
+  }
+}
+
+/* Two stacked range inputs form one dual-handle slider: the tracks ignore the pointer, the thumbs take it. */
+.range-thumb {
+  appearance: none;
+  background: transparent;
+  pointer-events: none;
+  margin: 0;
+}
+.range-thumb::-webkit-slider-runnable-track {
+  background: transparent;
+}
+.range-thumb::-webkit-slider-thumb {
+  appearance: none;
+  pointer-events: auto;
+  width: 26px;
+  height: 26px;
+  border-radius: 9999px;
+  background: #fff;
+  border: 3px solid var(--color-royal-600);
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.5);
+  cursor: grab;
+}
+.range-thumb::-moz-range-thumb {
+  pointer-events: auto;
+  width: 20px;
+  height: 20px;
+  border-radius: 9999px;
+  background: #fff;
+  border: 3px solid var(--color-royal-600);
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.5);
+  cursor: grab;
+}
+.range-thumb::-moz-range-track {
+  background: transparent;
+}
+.range-thumb:focus-visible {
+  outline: none;
+}
+.range-thumb:focus-visible::-webkit-slider-thumb {
+  outline: 2px solid var(--color-spark);
+  outline-offset: 2px;
+}
+.range-thumb:focus-visible::-moz-range-thumb {
+  outline: 2px solid var(--color-spark);
+  outline-offset: 2px;
+}
+
+/* Skeleton shimmer for loading states. */
+@utility skeleton {
+  background: linear-gradient(90deg, var(--color-ink-800) 0%, var(--color-ink-700) 50%, var(--color-ink-800) 100%);
+  background-size: 200% 100%;
+  animation: shimmer 1.4s linear infinite;
+  border-radius: var(--radius-plate);
+}
+
+@keyframes shimmer {
+  from {
+    background-position: 200% 0;
+  }
+  to {
+    background-position: -200% 0;
+  }
+}
+
+/* Sheets and drawers slide in once; content is visible by default. */
+@keyframes sheet-up {
+  from {
+    transform: translateY(24px);
+    opacity: 0;
+  }
+}
+@keyframes drawer-in {
+  from {
+    transform: translateX(-32px);
+    opacity: 0;
+  }
+}
+@keyframes fade-in {
+  from {
+    opacity: 0;
+  }
+}
+@utility anim-sheet {
+  animation: sheet-up 320ms var(--ease-out-expo);
+}
+@utility anim-drawer {
+  animation: drawer-in 320ms var(--ease-out-expo);
+}
+@keyframes pop-in {
+  from {
+    transform: translateY(12px) scale(0.97);
+    opacity: 0;
+  }
+}
+@utility anim-pop {
+  animation: pop-in 280ms var(--ease-out-expo);
+}
+@utility anim-fade {
+  animation: fade-in 200ms ease-out;
+}
+
+/* Arrival: a card settles onto the pitch when a player is added. The one authored moment. */
+@keyframes press {
+  0% {
+    transform: scale(1.12);
+    filter: brightness(1.3);
+  }
+  60% {
+    transform: scale(0.98);
+  }
+  100% {
+    transform: scale(1);
+    filter: none;
+  }
+}
+@utility anim-press {
+  animation: press 420ms var(--ease-out-expo);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 1ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 1ms !important;
+  }
 }

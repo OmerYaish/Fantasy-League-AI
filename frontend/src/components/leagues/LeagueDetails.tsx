@@ -1,4 +1,4 @@
-"use client";
+﻿"use client";
 
 import { useState } from "react";
 
@@ -11,7 +11,7 @@ import StandingsTable from "./StandingsTable";
 
 function TrophyIcon() {
   return (
-    <svg viewBox="0 0 48 48" aria-hidden className="h-12 w-12 text-royal-400/70">
+    <svg viewBox="0 0 48 48" aria-hidden className="h-12 w-12 text-ink-400">
       <path d="M15 8h18v8a9 9 0 0 1-18 0z" fill="currentColor" opacity=".35" />
       <path d="M15 8h18v8a9 9 0 0 1-18 0zM15 11H9a5 5 0 0 0 6 6M33 11h6a5 5 0 0 1-6 6M24 25v7M17 40h14l-2-8H19z" fill="none" stroke="currentColor" strokeWidth="2" strokeLinejoin="round" />
     </svg>
@@ -50,21 +50,21 @@ export default function LeagueDetails({
   const status = standingsStatus(standings);
 
   return (
-    <section className="panel overflow-hidden rounded-3xl" aria-label={`ליגה: ${name}`}>
-      <header className="relative bg-gradient-to-bl from-royal-600/60 via-navy-800 to-navy-900 p-4 sm:p-5">
-        <div className="flex flex-wrap items-center gap-2">
+    <section className="overflow-hidden rounded-md border border-ink-700 bg-ink-850" aria-label={`ליגה: ${name}`}>
+      <header className="band relative p-4 sm:p-5">
+        <h2 className="display relative break-words text-2xl">{name}</h2>
+        <div className="mt-2 flex flex-wrap items-center gap-2">
           <LeagueTypeBadge type={type} />
           {badge}
         </div>
-        <h2 className="mt-2 break-words text-2xl font-extrabold">{name}</h2>
-        {description && <p className="mt-1 whitespace-pre-line break-words text-sm text-slate-300">{description}</p>}
-        <p className="mt-2 text-xs text-slate-400">
+        {description && <p className="mt-2 whitespace-pre-line break-words text-sm text-snow/85">{description}</p>}
+        <p className="mt-2 text-xs text-snow/70">
           {participantCount === null ? "מספר המשתתפים אינו זמין" : participantsLabel(participantCount)}
         </p>
       </header>
 
-      <div className="space-y-3 p-3 sm:p-4">
-        <div role="tablist" aria-label="סוג הטבלה" className="grid grid-cols-2 gap-1 rounded-2xl bg-navy-950/60 p-1">
+      <div className="space-y-4 p-3 sm:p-4">
+        <div role="tablist" aria-label="סוג הטבלה" className="grid grid-cols-2 gap-px overflow-hidden rounded-md border border-ink-600 bg-ink-600">
           {(
             [
               ["overall", "טבלה כללית"],
@@ -77,7 +77,7 @@ export default function LeagueDetails({
               role="tab"
               aria-selected={mode === value}
               onClick={() => setMode(value)}
-              className={`rounded-xl py-2.5 text-sm font-bold transition-colors ${mode === value ? "bg-royal-500 text-white shadow" : "text-slate-300 hover:bg-white/5"}`}
+              className={`min-h-11 py-2.5 text-sm font-bold transition-colors ${mode === value ? "bg-royal-600 text-white" : "bg-ink-900 text-ink-200 hover:bg-ink-800"}`}
             >
               {label}
             </button>
@@ -86,7 +86,7 @@ export default function LeagueDetails({
 
         {mode === "round" &&
           (ordered.length ? (
-            <div role="group" aria-label="בחירת מחזור" className="grid grid-cols-8 gap-1.5">
+            <div role="group" aria-label="בחירת מחזור" className="grid grid-cols-8 gap-px overflow-hidden rounded-md border border-ink-700 bg-ink-700">
               {ordered.map((r) => (
                 <button
                   key={r.id}
@@ -94,28 +94,28 @@ export default function LeagueDetails({
                   onClick={() => setRoundId(r.id)}
                   aria-pressed={r.id === roundId}
                   aria-label={`מחזור ${r.index ?? ""}`}
-                  className={`relative h-10 rounded-xl text-sm font-bold tabular-nums ${
-                    r.id === roundId ? "bg-royal-500 text-white" : "bg-white/[0.04] text-slate-300 ring-1 ring-white/10 hover:bg-white/10"
+                  className={`num relative h-11 text-lg font-extrabold ${
+                    r.id === roundId ? "bg-royal-600 text-white" : "bg-ink-900 text-ink-300 hover:bg-ink-800 hover:text-snow"
                   }`}
                 >
                   {r.index ?? "?"}
-                  {r.id === currentRoundId && <span aria-hidden className="absolute top-1 end-1 h-1.5 w-1.5 rounded-full bg-accent" />}
+                  {r.id === currentRoundId && <span aria-hidden className="absolute inset-x-2.5 bottom-1 h-[3px] bg-spark" />}
                 </button>
               ))}
             </div>
           ) : (
-            <p className="text-xs text-slate-400">רשימת המחזורים אינה זמינה כרגע.</p>
+            <p className="text-xs text-ink-300">רשימת המחזורים אינה זמינה כרגע.</p>
           ))}
 
         {status === "ready" && standings.status === "ready" ? (
           <StandingsTable rows={rankStandings(standings.data.entries, view)} roundId={roundId} roundLabel={roundLabel} />
         ) : (
-          <div className="flex flex-col items-center rounded-2xl border border-dashed border-white/15 px-4 py-8 text-center">
+          <div className="flex flex-col items-center rounded-md border border-ink-600 px-4 py-8 text-center">
             <TrophyIcon />
             <p className="mt-2 font-bold">
               {status === "empty" ? "אין עדיין משתתפים בליגה" : "טבלת הדירוג אינה זמינה עדיין"}
             </p>
-            <p className="mt-1 max-w-sm text-sm text-slate-400">
+            <p className="mt-1 max-w-sm text-sm text-ink-300">
               {status === "empty"
                 ? "הטבלה תתמלא כשקבוצות יצטרפו לליגה."
                 : standings.status === "unavailable"

@@ -1,8 +1,10 @@
-"use client";
+﻿"use client";
 
 import { useEffect } from "react";
 
-/** Beside the pitch on desktop; a bottom sheet over the page on mobile. */
+import Icon from "@/components/ui/Icon";
+
+/** Beside the content on desktop; a bottom sheet over the page on mobile. */
 export default function DetailsPanel({
   onClose,
   label = "פרטי שחקן",
@@ -20,21 +22,20 @@ export default function DetailsPanel({
 
   return (
     <>
-      <div aria-hidden onClick={onClose} className="fixed inset-0 z-40 bg-black/65 backdrop-blur-[2px] lg:hidden" />
+      <div aria-hidden onClick={onClose} className="anim-fade fixed inset-0 z-40 bg-ink-950/75 lg:hidden" />
       <aside
         role="dialog"
         aria-label={label}
-        className="fixed inset-x-0 bottom-0 z-50 max-h-[88vh] overflow-y-auto rounded-t-3xl border border-white/10 bg-navy-900 p-4 shadow-2xl lg:sticky lg:top-20 lg:z-0 lg:max-h-[calc(100vh-6rem)] lg:rounded-3xl lg:bg-transparent lg:p-0 lg:shadow-none lg:border-0"
+        className="anim-sheet fixed inset-x-0 bottom-0 z-50 max-h-[88vh] overflow-y-auto rounded-t-lg border-t border-ink-500 bg-ink-900 px-4 pb-[calc(1rem+env(safe-area-inset-bottom))] pt-2 lg:sticky lg:top-24 lg:z-0 lg:max-h-[calc(100vh-7rem)] lg:rounded-md lg:border lg:border-ink-700 lg:bg-ink-850 lg:p-4"
       >
-        <div aria-hidden className="mx-auto mb-2 h-1.5 w-12 rounded-full bg-white/20 lg:hidden" />
-        <div className="lg:panel lg:rounded-3xl lg:p-4">
-          <div className="mb-1 flex justify-end">
-            <button type="button" onClick={onClose} className="rounded-xl px-3 py-1 text-sm text-slate-300 hover:bg-white/10">
-              סגירה ✕
-            </button>
-          </div>
-          {children}
+        <div aria-hidden className="mx-auto mb-2 h-1 w-10 rounded-full bg-ink-500 lg:hidden" />
+        <div className="mb-2 flex justify-end">
+          <button type="button" onClick={onClose} className="btn btn-ghost min-h-9 px-3 py-1 text-sm">
+            <Icon name="close" className="h-4 w-4" />
+            סגירה
+          </button>
         </div>
+        {children}
       </aside>
     </>
   );

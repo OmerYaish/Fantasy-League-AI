@@ -1,7 +1,8 @@
-"use client";
+﻿"use client";
 
 import { useEffect, useState } from "react";
 
+import Icon from "@/components/ui/Icon";
 import { formatDateTime, formatDurationHe } from "@/lib/time";
 import { transferWindowState, type MatchdaySchedule, type TransferWindowState } from "@/lib/transferWindow";
 
@@ -23,86 +24,91 @@ function roundLabel(s: MatchdaySchedule | null) {
 
 type Tone = "open" | "closed" | "unknown";
 
-function describe(state: TransferWindowState, now: number): { tone: Tone; badge: string; text: string; detail: string | null; targetMs: number | null } {
+interface Info {
+  tone: Tone;
+  /** One line: state plus what happens next. */
+  line: string;
+  /** Countdown target, or a known time to print instead. */
+  targetMs: number | null;
+  timeLabel: string | null;
+  timeMs: number | null;
+  detail: string | null;
+}
+
+function describe(state: TransferWindowState, now: number): Info {
   switch (state.kind) {
     case "open":
       return {
         tone: "open",
-        badge: "חלון ההעברות פתוח",
-        text: `חלון ההעברות נסגר בעוד ${formatDurationHe(state.closesAtMs - now)}`,
-        detail: `נעילה ל${roundLabel(state.matchday)}: ${formatDateTime(state.closesAtMs)} (שעה לפני שריקת הפתיחה הראשונה)`,
+        line: `חלון ההעברות פתוח · נסגר בעוד ${formatDurationHe(state.closesAtMs - now)}`,
         targetMs: state.closesAtMs,
+        timeLabel: null,
+        timeMs: null,
+        detail: `נעילה ל${roundLabel(state.matchday)}: ${formatDateTime(state.closesAtMs)} (שעה לפני שריקת הפתיחה הראשונה)`,
       };
     case "closed":
       return {
         tone: "closed",
-        badge: "חלון ההעברות סגור",
-        text: `חלון ההעברות ייפתח בעוד ${formatDurationHe(state.opensAtMs - now)}`,
-        detail: `נפתח ב${formatDateTime(state.opensAtMs)}`,
+        line: `חלון ההעברות סגור · נפתח בעוד ${formatDurationHe(state.opensAtMs - now)}`,
         targetMs: state.opensAtMs,
+        timeLabel: null,
+        timeMs: null,
+        detail: `נפתח ב${formatDateTime(state.opensAtMs)}`,
       };
     case "closed_reopening_unknown":
       return {
         tone: "closed",
-        badge: "חלון ההעברות סגור",
-        text: "מועד פתיחת חלון ההעברות הבא טרם נקבע",
+        line: "חלון ההעברות סגור · מועד הפתיחה טרם נקבע",
+        targetMs: null,
+        timeLabel: state.nextMatchday ? `נעילת ${roundLabel(state.nextMatchday)}` : null,
+        timeMs: state.nextMatchday ? state.nextMatchday.locksAtMs : null,
         detail: state.nextMatchday
           ? `${roundLabel(state.lockedMatchday)} ננעל ב${formatDateTime(state.lockedMatchday.locksAtMs)}. הנעילה של ${roundLabel(state.nextMatchday)}: ${formatDateTime(state.nextMatchday.locksAtMs)}`
           : `${roundLabel(state.lockedMatchday)} ננעל ב${formatDateTime(state.lockedMatchday.locksAtMs)}`,
-        targetMs: null,
       };
     case "season_over":
-      return { tone: "closed", badge: "העונה הסתיימה", text: "אין מחזורים נוספים העונה", detail: null, targetMs: null };
+      return { tone: "closed", line: "העונה הסתיימה · אין מחזורים נוספים", targetMs: null, timeLabel: null, timeMs: null, detail: null };
     case "no_schedule":
-      return { tone: "unknown", badge: "לא ידוע", text: "לוח המשחקים טרם פורסם, לכן לא ניתן לחשב את מועד הנעילה", detail: null, targetMs: null };
+      return { tone: "unknown", line: "לוח המשחקים טרם פורסם, לכן מועד הנעילה אינו ידוע", targetMs: null, timeLabel: null, timeMs: null, detail: null };
   }
 }
 
-const TONE: Record<Tone, { dot: string; badge: string }> = {
-  open: { dot: "bg-accent", badge: "text-accent" },
-  closed: { dot: "bg-rose-400", badge: "text-rose-300" },
-  unknown: { dot: "bg-slate-400", badge: "text-slate-300" },
-};
+const TONE: Record<Tone, string> = { open: "bg-pass", closed: "bg-foul", unknown: "bg-ink-400" };
 
-function Tile({ value, label }: { value: number; label: string }) {
-  return (
-    <div className="w-16 rounded-xl bg-navy-950/70 py-2 text-center ring-1 ring-white/10 sm:w-20">
-      <div className="num text-2xl font-extrabold text-white sm:text-3xl">{String(value).padStart(2, "0")}</div>
-      <div className="text-[11px] text-slate-400">{label}</div>
-    </div>
-  );
-}
-
-/** Informational countdown derived from fixture times; the server does not enforce it yet. */
+/** Deadline strip: one line with the state and the electric-blue clock; the fine print folds away. */
 export default function TransferCountdown({ schedules }: { schedules: MatchdaySchedule[] }) {
   const now = useNow();
   if (now === null) {
-    return <div className="panel h-28 animate-pulse rounded-3xl" aria-busy="true" />;
+    return <div className="skeleton h-14" aria-busy="true" />;
   }
   const info = describe(transferWindowState(schedules, now), now);
   const remaining = info.targetMs === null ? null : Math.max(0, Math.floor((info.targetMs - now) / 60_000));
+  const pad = (n: number) => String(n).padStart(2, "0");
   return (
-    <section aria-live="polite" className="panel rounded-3xl p-4 sm:p-5">
-      <div className="flex flex-wrap items-center justify-between gap-4">
-        <div className="min-w-0 space-y-1">
-          <p className={`flex items-center gap-2 text-xs font-bold ${TONE[info.tone].badge}`}>
-            <span aria-hidden className={`h-2 w-2 rounded-full ${TONE[info.tone].dot}`} />
-            {info.badge}
-          </p>
-          <p className="text-lg font-bold">{info.text}</p>
-          {info.detail && <p className="text-sm text-slate-400">{info.detail}</p>}
-        </div>
-        {remaining !== null && (
-          <div className="flex gap-2" aria-hidden>
-            <Tile value={Math.floor(remaining / 1440)} label="ימים" />
-            <Tile value={Math.floor((remaining % 1440) / 60)} label="שעות" />
-            <Tile value={remaining % 60} label="דקות" />
-          </div>
+    <details aria-live="polite" className="group border-y border-ink-700">
+      <summary className="flex min-h-14 cursor-pointer list-none items-center gap-3 py-2.5 hover:bg-ink-850/60 [&::-webkit-details-marker]:hidden">
+        <span aria-hidden className={`h-2.5 w-2.5 shrink-0 rounded-full ${TONE[info.tone]}`} />
+        <span className="min-w-0 flex-1 text-sm font-bold leading-snug sm:text-base">{info.line}</span>
+        {remaining !== null ? (
+          <span className="num shrink-0 text-2xl font-extrabold leading-none text-spark" dir="ltr" aria-hidden>
+            {Math.floor(remaining / 1440)}:{pad(Math.floor((remaining % 1440) / 60))}:{pad(remaining % 60)}
+          </span>
+        ) : (
+          info.timeMs !== null && (
+            <span className="shrink-0 text-end">
+              <span className="block text-2xs font-semibold text-ink-300">{info.timeLabel}</span>
+              <span className="num block text-xl font-extrabold leading-none text-spark">{formatDateTime(info.timeMs)}</span>
+            </span>
+          )
         )}
+        <Icon name="chevron" className="h-4 w-4 text-ink-400 transition-transform group-open:rotate-180" />
+      </summary>
+      <div className="space-y-1.5 pb-3 text-sm text-ink-300">
+        {info.detail && <p>{info.detail}</p>}
+        <p className="text-xs text-ink-400">
+          הספירה לאחור מחושבת לפי מועדי המשחקים (שעון ישראל) ומוצגת לידיעה בלבד; נעילת ההעברות עדיין אינה נאכפת בשרת.
+        </p>
       </div>
-      <p className="mt-3 border-t border-white/5 pt-2 text-[11px] text-slate-500">
-        הספירה לאחור מחושבת לפי מועדי המשחקים (שעון ישראל) ומוצגת לידיעה בלבד; נעילת ההעברות עדיין אינה נאכפת בשרת.
-      </p>
-    </section>
+    </details>
   );
 }

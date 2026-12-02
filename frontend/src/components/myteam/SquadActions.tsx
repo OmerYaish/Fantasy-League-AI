@@ -1,3 +1,4 @@
+import Icon from "@/components/ui/Icon";
 import { shortName } from "@/lib/format";
 import type { Squad } from "@/lib/lineup";
 import { benchPositionOf, isStarter } from "@/lib/squad";
@@ -6,10 +7,6 @@ import type { Player } from "@/lib/types";
 export type SquadAction =
   | { kind: "captain" | "vice" | "toBench" | "toStarters" | "remove"; playerId: number }
   | { kind: "swap"; benchId: number; starterId: number };
-
-const button =
-  "rounded-xl px-3 py-2 text-sm font-semibold ring-1 transition-colors disabled:cursor-not-allowed disabled:opacity-40";
-const neutral = `${button} bg-white/5 ring-white/10 hover:bg-white/10`;
 
 /** Squad actions for one player in the details panel. Nothing is sent to the server. */
 export default function SquadActions({
@@ -29,66 +26,53 @@ export default function SquadActions({
   const benchPosition = benchPositionOf(squad, player.id);
   if (!starter && benchPosition === null) return null; // not in the squad: nothing to manage
   const swapCandidates = benchPosition ? squad.starters[benchPosition] : [];
+  const isCaptain = squad.captainId === player.id;
+  const isVice = squad.viceCaptainId === player.id;
 
   return (
-    <div className="space-y-3">
+    <div className="space-y-4">
+      {starter && (
+        <div className="grid grid-cols-2 gap-2">
+          <button type="button" disabled={locked || isCaptain} onClick={() => onAction({ kind: "captain", playerId: player.id })} className={`btn ${isCaptain ? "btn-ghost text-spark" : "btn-primary"}`}>
+            {isCaptain && <Icon name="check" className="h-4 w-4" />}
+            {isCaptain ? "קפטן" : "מינוי לקפטן"}
+          </button>
+          <button type="button" disabled={locked || isVice} onClick={() => onAction({ kind: "vice", playerId: player.id })} className="btn btn-ghost">
+            {isVice && <Icon name="check" className="h-4 w-4" />}
+            {isVice ? "סגן קפטן" : "מינוי לסגן קפטן"}
+          </button>
+        </div>
+      )}
       <div className="flex flex-wrap gap-2">
         {starter && (
-          <>
-            <button
-              type="button"
-              disabled={locked || squad.captainId === player.id}
-              onClick={() => onAction({ kind: "captain", playerId: player.id })}
-              className={`${button} bg-gold/15 text-gold ring-gold/30 hover:bg-gold/25`}
-            >
-              {squad.captainId === player.id ? "קפטן ✓" : "מינוי לקפטן"}
-            </button>
-            <button
-              type="button"
-              disabled={locked || squad.viceCaptainId === player.id}
-              onClick={() => onAction({ kind: "vice", playerId: player.id })}
-              className={neutral}
-            >
-              {squad.viceCaptainId === player.id ? "סגן קפטן ✓" : "מינוי לסגן קפטן"}
-            </button>
-            <button type="button" disabled={locked} onClick={() => onAction({ kind: "toBench", playerId: player.id })} className={neutral}>
-              העברה לספסל
-            </button>
-          </>
+          <button type="button" disabled={locked} onClick={() => onAction({ kind: "toBench", playerId: player.id })} className="btn btn-ghost flex-1">
+            העברה לספסל
+          </button>
         )}
         {benchPosition && (
-          <button type="button" disabled={locked} onClick={() => onAction({ kind: "toStarters", playerId: player.id })} className={neutral}>
+          <button type="button" disabled={locked} onClick={() => onAction({ kind: "toStarters", playerId: player.id })} className="btn btn-ghost flex-1">
             העלאה להרכב הפותח
           </button>
         )}
-        <button
-          type="button"
-          disabled={locked}
-          onClick={() => onAction({ kind: "remove", playerId: player.id })}
-          className={`${button} bg-rose-500/10 text-rose-300 ring-rose-400/30 hover:bg-rose-500/20`}
-        >
+        <button type="button" disabled={locked} onClick={() => onAction({ kind: "remove", playerId: player.id })} className="btn btn-danger flex-1">
+          <Icon name="close" className="h-4 w-4" />
           הסרה מהקבוצה
         </button>
       </div>
       {benchPosition && swapCandidates.length > 0 && (
         <div>
-          <p className="mb-1.5 text-xs text-slate-400">החלפה עם שחקן מההרכב באותה עמדה:</p>
-          <div className="flex flex-wrap gap-1.5">
+          <p className="mb-2 text-sm font-semibold text-ink-300">החלפה עם שחקן מההרכב באותה עמדה:</p>
+          <div className="flex flex-wrap gap-2">
             {swapCandidates.map((id) => (
-              <button
-                key={id}
-                type="button"
-                disabled={locked}
-                onClick={() => onAction({ kind: "swap", benchId: player.id, starterId: id })}
-                className={`${neutral} py-1.5 text-xs`}
-              >
-                ⇅ {shortName(players.get(id)?.name ?? null)}
+              <button key={id} type="button" disabled={locked} onClick={() => onAction({ kind: "swap", benchId: player.id, starterId: id })} className="btn btn-ghost min-h-10 px-3 text-sm">
+                <Icon name="swap" className="h-4 w-4 text-ink-300" />
+                {shortName(players.get(id)?.name ?? null)}
               </button>
             ))}
           </div>
         </div>
       )}
-      <p className="text-[11px] text-slate-500">מעבר בין ההרכב לספסל אינו נחשב העברה.</p>
+      <p className="text-xs text-ink-400">מעבר בין ההרכב לספסל אינו נחשב העברה.</p>
     </div>
   );
 }

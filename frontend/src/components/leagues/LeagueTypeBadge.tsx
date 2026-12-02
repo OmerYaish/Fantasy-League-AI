@@ -1,4 +1,4 @@
-import { LEAGUE_TYPE_LABEL, type LeagueType } from "@/lib/leagues";
+﻿import { LEAGUE_TYPE_LABEL, type LeagueType } from "@/lib/leagues";
 
 export function LockIcon({ className = "h-3.5 w-3.5" }: { className?: string }) {
   return (
@@ -21,9 +21,7 @@ export function GlobeIcon({ className = "h-3.5 w-3.5" }: { className?: string })
 export default function LeagueTypeBadge({ type }: { type: LeagueType }) {
   return (
     <span
-      className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-semibold ${
-        type === "private" ? "bg-gold/15 text-gold" : "bg-accent/15 text-accent"
-      }`}
+      className={`tag ${type === "private" ? "text-snow-dim" : "text-snow"}`}
     >
       {type === "private" ? <LockIcon /> : <GlobeIcon />}
       {LEAGUE_TYPE_LABEL[type]}

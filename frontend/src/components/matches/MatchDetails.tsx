@@ -1,7 +1,8 @@
-"use client";
+﻿"use client";
 
 import { useEffect, useState } from "react";
 
+import Icon from "@/components/ui/Icon";
 import { api } from "@/lib/api";
 import { POSITION_LABEL } from "@/lib/format";
 import { formatKickoffTime, scorersFor, STATUS_LABEL, type MatchStatus, type ScorerLine } from "@/lib/matches";
@@ -17,15 +18,15 @@ const playerName = (p: MatchPlayer) => p.name ?? "שחקן לא מזוהה";
 
 function Section({ title, children }: { title: string; children: React.ReactNode }) {
   return (
-    <section className="rounded-2xl bg-white/[0.03] p-3 ring-1 ring-white/10">
-      <h3 className="mb-2 text-sm font-bold text-white">{title}</h3>
+    <section className="border-t border-ink-700 pt-3">
+      <h3 className="display mb-2 text-lg">{title}</h3>
       {children}
     </section>
   );
 }
 
 function Empty({ children }: { children: React.ReactNode }) {
-  return <p className="text-sm text-slate-400">{children}</p>;
+  return <p className="text-sm text-ink-300">{children}</p>;
 }
 
 function Card({ color, title }: { color: "yellow" | "red"; title: string }) {
@@ -34,15 +35,15 @@ function Card({ color, title }: { color: "yellow" | "red"; title: string }) {
       role="img"
       aria-label={title}
       title={title}
-      className={`inline-block h-3.5 w-2.5 shrink-0 rounded-[2px] ${color === "yellow" ? "bg-yellow-300" : "bg-rose-500"}`}
+      className={`inline-block h-3.5 w-2.5 shrink-0 rounded-[2px] ${color === "yellow" ? "bg-[#f7d23e]" : "bg-foul"}`}
     />
   );
 }
 
 function Ball({ own = false }: { own?: boolean }) {
   return (
-    <span role="img" aria-label={own ? "שער עצמי" : "שער"} title={own ? "שער עצמי" : "שער"} className={own ? "opacity-60 grayscale" : ""}>
-      ⚽
+    <span title={own ? "שער עצמי" : "שער"} className={own ? "text-foul" : "text-snow"}>
+      <Icon name="ball" className="h-4 w-4" label={own ? "שער עצמי" : "שער"} />
     </span>
   );
 }
@@ -50,7 +51,7 @@ function Ball({ own = false }: { own?: boolean }) {
 const times = (n: number | null) => (n === null ? " (מספר לא ידוע)" : n > 1 ? ` ×${n}` : "");
 
 function ScorerList({ lines }: { lines: ScorerLine[] }) {
-  if (lines.length === 0) return <p className="text-xs text-slate-500">—</p>;
+  if (lines.length === 0) return <p className="text-xs text-ink-400">—</p>;
   return (
     <ul className="space-y-1">
       {lines.map((s) => (
@@ -58,8 +59,8 @@ function ScorerList({ lines }: { lines: ScorerLine[] }) {
           <Ball own={s.ownGoal} />
           <span className="min-w-0">
             {playerName(s.player)}
-            <span className="tabular-nums text-slate-400">{times(s.count)}</span>
-            {s.ownGoal && <span className="text-xs text-slate-400"> (שער עצמי)</span>}
+            <span className="num text-ink-300">{times(s.count)}</span>
+            {s.ownGoal && <span className="text-xs text-ink-300"> (שער עצמי)</span>}
           </span>
         </li>
       ))}
@@ -75,7 +76,7 @@ function TwoTeams({ home, away, render }: { home: Team | undefined; away: Team |
         const team = side === "a" ? home : away;
         return (
           <div key={side} className="min-w-0">
-            <p className="mb-1.5 flex items-center gap-1.5 truncate text-xs font-semibold text-slate-400">
+            <p className="mb-1.5 flex items-center gap-1.5 truncate text-xs font-bold text-ink-300">
               <ClubBadge team={team} size={18} />
               <span className="truncate">{team?.name ?? "—"}</span>
             </p>
@@ -88,7 +89,7 @@ function TwoTeams({ home, away, render }: { home: Team | undefined; away: Team |
 }
 
 function EventList({ players, empty, render }: { players: MatchPlayer[]; empty: string; render: (p: MatchPlayer) => React.ReactNode }) {
-  if (players.length === 0) return <p className="text-xs text-slate-500">{empty}</p>;
+  if (players.length === 0) return <p className="text-xs text-ink-400">{empty}</p>;
   return (
     <ul className="space-y-1">
       {players.map((p) => (
@@ -103,14 +104,14 @@ function EventList({ players, empty, render }: { players: MatchPlayer[]; empty: 
 function PlayerRow({ p }: { p: MatchPlayer }) {
   const unknown = [p.goals, p.own_goals, p.assists, p.yellow_cards, p.red_cards].some((v) => v === null);
   return (
-    <li className="flex items-center gap-2 rounded-xl px-2 py-1.5 odd:bg-white/[0.03]">
-      <span className="w-12 shrink-0 rounded-md bg-white/5 py-0.5 text-center text-[11px] font-semibold text-slate-300">
+    <li className="flex min-h-9 items-center gap-2 px-1 py-1">
+      <span className="w-12 shrink-0 text-2xs font-bold text-ink-300">
         {p.position ? POSITION_LABEL[p.position] : "—"}
       </span>
       <span className="min-w-0 flex-1 truncate text-sm font-medium">
         {playerName(p)}
         {p.appearance_status === "uncertain" && (
-          <span className="ms-1 text-xs text-amber-300" title="ההשתתפות במשחק לא אומתה מול נתוני ספורט 5">
+          <span className="ms-1 text-xs text-amber" title="ההשתתפות במשחק לא אומתה מול נתוני ספורט 5">
             (לא מאומת)
           </span>
         )}
@@ -119,16 +120,22 @@ function PlayerRow({ p }: { p: MatchPlayer }) {
         {Array.from({ length: p.goals ?? 0 }, (_, i) => <Ball key={`g${i}`} />)}
         {Array.from({ length: p.own_goals ?? 0 }, (_, i) => <Ball key={`o${i}`} own />)}
         {(p.assists ?? 0) > 0 && (
-          <span title="בישולים" className="rounded bg-royal-500/25 px-1 font-bold text-royal-400">
+          <span title="בישולים" className="font-bold text-spark-hi">
             ב{(p.assists ?? 0) > 1 ? <span className="tabular-nums">×{p.assists}</span> : null}
           </span>
         )}
         {Array.from({ length: p.yellow_cards ?? 0 }, (_, i) => <Card key={`y${i}`} color="yellow" title="כרטיס צהוב" />)}
         {Array.from({ length: p.red_cards ?? 0 }, (_, i) => <Card key={`r${i}`} color="red" title="כרטיס אדום" />)}
-        {unknown && <span title="חלק מנתוני השחקן אינם זמינים" className="text-slate-500">?</span>}
+        {unknown && <span title="חלק מנתוני השחקן אינם זמינים" className="text-ink-400">?</span>}
       </span>
-      <span className="w-9 shrink-0 text-end text-xs tabular-nums text-slate-400" title="דקות משחק">
-        {p.minutes !== null ? `${p.minutes}׳` : "—"}
+      <span className="w-10 shrink-0 text-end text-sm text-ink-300" title="דקות משחק">
+        {p.minutes !== null ? (
+          <>
+            <span className="num">{p.minutes}</span>׳
+          </>
+        ) : (
+          "—"
+        )}
       </span>
     </li>
   );
@@ -142,7 +149,7 @@ function Lineups({ detail, home, away }: { detail: MatchDetail; home: Team | und
   const subs = team.filter((p) => !p.started);
   return (
     <Section title="הרכבים">
-      <div role="tablist" aria-label="בחירת קבוצה" className="mb-3 grid grid-cols-2 gap-1 rounded-xl bg-navy-950/60 p-1">
+      <div role="tablist" aria-label="בחירת קבוצה" className="mb-3 grid grid-cols-2 gap-px overflow-hidden rounded-md border border-ink-600 bg-ink-600">
         {(["a", "b"] as const).map((s) => {
           const t = s === "a" ? home : away;
           return (
@@ -152,8 +159,8 @@ function Lineups({ detail, home, away }: { detail: MatchDetail; home: Team | und
               role="tab"
               aria-selected={side === s}
               onClick={() => setSide(s)}
-              className={`flex min-w-0 items-center justify-center gap-1.5 rounded-lg px-2 py-2 text-sm font-semibold transition-colors ${
-                side === s ? "bg-royal-500 text-white" : "text-slate-300 hover:bg-white/5"
+              className={`flex min-h-11 min-w-0 items-center justify-center gap-1.5 px-2 py-2 text-sm font-bold transition-colors ${
+                side === s ? "bg-royal-600 text-white" : "bg-ink-900 text-ink-200 hover:bg-ink-800"
               }`}
             >
               <ClubBadge team={t} size={20} />
@@ -162,19 +169,19 @@ function Lineups({ detail, home, away }: { detail: MatchDetail; home: Team | und
           );
         })}
       </div>
-      <h4 className="mb-1 text-xs font-semibold text-slate-400">
-        הרכב פותח <span className="tabular-nums">({starters.length})</span>
+      <h4 className="mb-1 text-sm font-bold text-ink-200">
+        הרכב פותח <span className="num">({starters.length})</span>
       </h4>
       {starters.length ? (
-        <ul className="space-y-0.5">{starters.map((p) => <PlayerRow key={p.player_id} p={p} />)}</ul>
+        <ul className="divide-y divide-ink-800">{starters.map((p) => <PlayerRow key={p.player_id} p={p} />)}</ul>
       ) : (
         <Empty>ההרכב הפותח אינו זמין.</Empty>
       )}
       {starters.length > 0 && starters.length !== 11 && (
-        <p className="mt-1 text-xs text-amber-300">ההרכב בנתוני ספורט 5 אינו מלא.</p>
+        <p className="mt-1 text-xs text-amber">ההרכב בנתוני ספורט 5 אינו מלא.</p>
       )}
-      <h4 className="mb-1 mt-3 text-xs font-semibold text-slate-400">נכנסו מהספסל</h4>
-      {subs.length ? <ul className="space-y-0.5">{subs.map((p) => <PlayerRow key={p.player_id} p={p} />)}</ul> : <Empty>לא נרשמו מחליפים שעלו למגרש.</Empty>}
+      <h4 className="mb-1 mt-4 text-sm font-bold text-ink-200">נכנסו מהספסל</h4>
+      {subs.length ? <ul className="divide-y divide-ink-800">{subs.map((p) => <PlayerRow key={p.player_id} p={p} />)}</ul> : <Empty>לא נרשמו מחליפים שעלו למגרש.</Empty>}
     </Section>
   );
 }
@@ -186,7 +193,7 @@ function Body({ detail, home, away }: { detail: MatchDetail; home: Team | undefi
   const penalties = players.some((p) => has(p, "penalties_missed") || has(p, "penalties_saved"));
 
   return (
-    <div className="space-y-3">
+    <div className="space-y-4">
       <Section title="שערים">
         <TwoTeams
           home={home}
@@ -194,7 +201,7 @@ function Body({ detail, home, away }: { detail: MatchDetail; home: Team | undefi
           render={(s) => <ScorerList lines={scorersFor(s === "a" ? fixture.team_a_id : fixture.team_b_id, players)} />}
         />
         {detail.goals_match_score === false && (
-          <p className="mt-2 rounded-lg bg-amber-400/10 px-2 py-1.5 text-xs text-amber-200">
+          <p className="notice notice-warn mt-2 text-xs">
             רשימת המבקיעים אינה מתיישבת במלואה עם התוצאה: ייתכן שחלק מאירועי המשחק חסרים בנתוני ספורט 5.
           </p>
         )}
@@ -210,7 +217,7 @@ function Body({ detail, home, away }: { detail: MatchDetail; home: Team | undefi
               render={(p) => (
                 <>
                   <span className="min-w-0 truncate">{playerName(p)}</span>
-                  {(p.assists ?? 0) > 1 && <span className="tabular-nums text-slate-400">×{p.assists}</span>}
+                  {(p.assists ?? 0) > 1 && <span className="num text-ink-300">×{p.assists}</span>}
                 </>
               )}
             />
@@ -248,7 +255,7 @@ function Body({ detail, home, away }: { detail: MatchDetail; home: Team | undefi
                 render={(p) => (
                   <span className="min-w-0 truncate">
                     {playerName(p)}{" "}
-                    <span className="text-xs text-slate-400">
+                    <span className="text-xs text-ink-300">
                       {has(p, "penalties_saved") ? "(עצר פנדל)" : "(החמיץ פנדל)"}
                     </span>
                   </span>
@@ -259,7 +266,7 @@ function Body({ detail, home, away }: { detail: MatchDetail; home: Team | undefi
         </Section>
       )}
       <Lineups detail={detail} home={home} away={away} />
-      <p className="px-1 text-[11px] leading-relaxed text-slate-500">
+      <p className="px-1 text-xs leading-relaxed text-ink-400">
         הנתונים מבוססים על ההרכבים ואירועי המשחק של ספורט 5. דקות האירועים, צמדי החילופים ושחקני ספסל שלא עלו למגרש אינם זמינים.
       </p>
     </div>
@@ -299,11 +306,8 @@ export default function MatchDetails({
   const current = loaded?.id === fixture.id ? loaded : null;
 
   return (
-    <div className="space-y-3">
-      <header className="relative overflow-hidden rounded-2xl bg-gradient-to-bl from-royal-600/50 via-navy-800 to-navy-900 p-4 ring-1 ring-white/10">
-        <p className="mb-3 text-center text-xs font-semibold text-royal-400">
-          ליגת האלופות{matchdayIndex !== null && <> · מחזור <span className="tabular-nums">{matchdayIndex}</span></>}
-        </p>
+    <div className="space-y-4">
+      <header className="band rounded-md p-4">
         <div className="grid grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-center gap-2">
           {[home, away].map((team, i) => (
             <div key={i} className={`flex min-w-0 flex-col items-center gap-2 text-center ${i === 1 ? "order-3" : ""}`}>
@@ -315,16 +319,17 @@ export default function MatchDetails({
             {finished ? (
               <Score fixture={fixture} size="lg" />
             ) : (
-              <span className="text-3xl font-extrabold tabular-nums">{kickoff !== null ? formatKickoffTime(kickoff) : "--:--"}</span>
+              <span className="num text-5xl font-extrabold leading-none">{kickoff !== null ? formatKickoffTime(kickoff) : "--:--"}</span>
             )}
             <ShootoutNote fixture={fixture} />
-            <span className={`rounded-full px-2.5 py-0.5 text-xs font-semibold ${STATUS_STYLE[status]}`}>{STATUS_LABEL[status]}</span>
+            <span className={`stamp ${status === "finished" ? "text-snow-dim" : STATUS_STYLE[status]}`}>{STATUS_LABEL[status]}</span>
           </div>
         </div>
-        <p className="mt-3 text-center text-xs text-slate-300">
+        <p className="mt-3 text-center text-xs text-snow/80">
+          ליגת האלופות{matchdayIndex !== null && <> · מחזור <span className="num">{matchdayIndex}</span></>} ·{" "}
           {kickoff !== null ? (
             <>
-              שריקת פתיחה: <span className="tabular-nums">{formatDateTime(kickoff)}</span> (שעון ישראל)
+              שריקת פתיחה: <span className="num">{formatDateTime(kickoff)}</span> (שעון ישראל)
             </>
           ) : (
             "מועד המשחק טרם נקבע"
@@ -344,19 +349,19 @@ export default function MatchDetails({
         </Section>
       ) : current === null ? (
         <div className="space-y-3" aria-busy="true" aria-label="טוען את פרטי המשחק">
-          <div className="h-24 animate-pulse rounded-2xl bg-white/5" />
-          <div className="h-64 animate-pulse rounded-2xl bg-white/5" />
+          <div className="skeleton h-24" />
+          <div className="skeleton h-64" />
         </div>
       ) : "error" in current ? (
         <Section title="פרטי המשחק">
-          <p role="alert" className="text-sm text-rose-200">לא ניתן לטעון את פרטי המשחק: {current.error}</p>
+          <p role="alert" className="text-sm text-[#ffd9d9]">לא ניתן לטעון את פרטי המשחק: {current.error}</p>
           <button
             type="button"
             onClick={() => {
               setLoaded(null);
               setAttempt((n) => n + 1);
             }}
-            className="mt-3 rounded-xl bg-royal-500 px-4 py-2 text-sm font-semibold text-white hover:bg-royal-400"
+            className="btn btn-primary mt-3"
           >
             ניסיון נוסף
           </button>

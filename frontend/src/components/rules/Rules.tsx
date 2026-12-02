@@ -1,4 +1,4 @@
-"use client";
+﻿"use client";
 
 import { useEffect, useState } from "react";
 
@@ -36,8 +36,8 @@ type SeasonState = { status: "loading" } | { status: "ready"; season: Season } |
 /** A season value, or a clear "unavailable" (never a guessed number). */
 function SeasonValue({ state, render }: { state: SeasonState; render: (s: Season) => React.ReactNode }) {
   if (state.status === "ready") return <>{render(state.season)}</>;
-  if (state.status === "loading") return <span className="inline-block h-4 w-16 animate-pulse rounded bg-white/10 align-middle" />;
-  return <span className="text-slate-400">לא זמין כרגע</span>;
+  if (state.status === "loading") return <span className="skeleton inline-block h-4 w-16 align-middle" />;
+  return <span className="text-ink-300">לא זמין כרגע</span>;
 }
 
 function openSection(id: string) {
@@ -70,18 +70,16 @@ export default function Rules() {
   const gkClean = { minutes: minutesPoints(75), clean: cleanSheetPoints(75, 0, "GK"), saved: SCORING.penaltySaved };
 
   return (
-    <div className="space-y-4">
-      <header className="panel relative overflow-hidden rounded-3xl p-5 sm:p-6">
-        <div aria-hidden className="pointer-events-none absolute inset-x-0 -top-20 mx-auto h-48 w-[30rem] max-w-full rounded-full bg-royal-500/20 blur-3xl" />
-        <p className="relative text-xs font-semibold text-royal-400">ליגת האלופות · פנטזי</p>
-        <h1 className="relative mt-1 text-3xl font-extrabold tracking-tight">חוקי המשחק</h1>
-        <p className="relative mt-2 max-w-2xl text-sm text-slate-300">
+    <div className="space-y-6">
+      <header className="space-y-4">
+        <h1 className="page-title">חוקי המשחק</h1>
+        <p className="max-w-2xl text-body leading-relaxed text-ink-200">
           כל מה שצריך לדעת כדי לבנות סגל, לצבור נקודות ולנהל העברות. הערכים מבוססים על נתוני העונה מספורט 5 ועל מנוע הניקוד של
           האפליקציה, וכל כלל מסומן לפי מידת הוודאות שלו.
         </p>
-        <ul className="relative mt-4 grid gap-1.5 sm:grid-cols-2" aria-label="מקרא סימונים">
+        <ul className="flex flex-wrap gap-x-6 gap-y-2 text-sm" aria-label="מקרא סימונים">
           {STATUS_LEGEND.map((l) => (
-            <li key={l.status} className="flex items-center gap-2 text-xs text-slate-300">
+            <li key={l.status} className="flex items-center gap-2.5 text-sm text-ink-200">
               <StatusBadge status={l.status} />
               {l.text}
             </li>
@@ -89,31 +87,32 @@ export default function Rules() {
         </ul>
       </header>
 
-      <nav aria-label="פרקי החוקים" className="panel rounded-2xl p-2">
-        <ol className="flex flex-wrap gap-1.5">
+      <div className="lg:grid lg:grid-cols-[13rem_minmax(0,1fr)] lg:items-start lg:gap-12">
+      <nav aria-label="פרקי החוקים" className="sticky top-14 z-10 -mx-3 mb-2 border-b border-ink-700 bg-ink-900/95 px-3 lg:top-24 lg:mx-0 lg:mb-0 lg:border-0 lg:bg-transparent lg:px-0">
+        <ol className="flex gap-5 overflow-x-auto whitespace-nowrap py-3 [scrollbar-width:none] lg:flex-col lg:gap-0 lg:overflow-visible lg:border-s lg:border-ink-700 lg:py-0">
           {SECTIONS.map((s) => (
             <li key={s.id}>
               <a
                 href={`#${s.id}`}
                 onClick={() => openSection(s.id)}
-                className="flex items-center gap-1.5 rounded-xl bg-white/[0.04] px-3 py-2 text-sm font-semibold text-slate-200 ring-1 ring-white/10 hover:bg-royal-500/20 hover:text-white focus:outline-none focus-visible:ring-2 focus-visible:ring-royal-400"
+                className="flex min-h-9 items-center text-sm font-semibold text-ink-300 transition-colors hover:text-snow lg:min-h-10 lg:border-s-2 lg:border-transparent lg:ps-4 lg:hover:border-ink-400"
               >
-                <span aria-hidden className="text-xs text-royal-400">{s.letter}</span>
-                {s.title}
+                                {s.title}
               </a>
             </li>
           ))}
         </ol>
       </nav>
+      <div className="min-w-0">
 
       {/* A. Squad */}
       <RuleSection id="squad" letter="א" title="בניית סגל" summary="15 שחקנים, תקציב ומגבלת שחקנים לקבוצה">
         <Rule status="verified" title={`${rules.starters + (reserves ?? 4)} שחקנים: ${rules.starters} בהרכב הפותח ו־${reserves ?? 4} מחליפים`}>
           <p>מגבלות העמדות בהרכב הפותח לקוחות מנתוני העונה. בספסל יש בדיוק מחליף אחד לכל עמדה.</p>
-          <div className="overflow-hidden rounded-xl ring-1 ring-white/10">
+          <div className="overflow-hidden rounded-md border border-ink-700">
             <table className="w-full text-sm">
               <caption className="sr-only">מספר שחקנים לפי עמדה</caption>
-              <thead className="bg-navy-950/70 text-xs text-slate-400">
+              <thead className="bg-ink-950 text-xs font-bold text-ink-300">
                 <tr>
                   <th scope="col" className="px-3 py-2 text-start">עמדה</th>
                   <th scope="col" className="px-3 py-2 text-center">בהרכב הפותח</th>
@@ -122,21 +121,21 @@ export default function Rules() {
               </thead>
               <tbody>
                 {POSITIONS.map((p) => (
-                  <tr key={p} className="border-t border-white/5">
+                  <tr key={p} className="border-t border-ink-700">
                     <th scope="row" className="px-3 py-2 text-start font-semibold">{POSITION_LABEL[p]}</th>
-                    <td className="px-3 py-2 text-center font-bold tabular-nums" dir="ltr">{rangeLabel(rules.lines[p].min, rules.lines[p].max)}</td>
-                    <td className="px-3 py-2 text-center font-bold tabular-nums">1</td>
+                    <td className="num px-3 py-2 text-center text-lg font-bold" dir="ltr">{rangeLabel(rules.lines[p].min, rules.lines[p].max)}</td>
+                    <td className="num px-3 py-2 text-center text-lg font-bold">1</td>
                   </tr>
                 ))}
               </tbody>
             </table>
           </div>
-          <p className="text-xs text-slate-400">
+          <p className="text-xs text-ink-300">
             מערכים אפשריים (מגנים-קשרים-חלוצים):{" "}
             {validFormations(rules).map((f, i) => (
               <span key={f}>
                 {i > 0 && " · "}
-                <span dir="ltr" className="font-semibold tabular-nums text-slate-200">{f}</span>
+                <span dir="ltr" className="num font-bold text-white">{f}</span>
               </span>
             ))}
           </p>
@@ -144,13 +143,13 @@ export default function Rules() {
         <div className="grid gap-3 sm:grid-cols-2">
           <Rule status="verified" title="תקציב">
             <p>
-              <SeasonValue state={state} render={(s) => <span className="text-lg font-extrabold text-white">{formatPrice(s.rules.starting_budget)}</span>} /> לכל
+              <SeasonValue state={state} render={(s) => <span className="num text-xl font-extrabold text-snow">{formatPrice(s.rules.starting_budget)}</span>} /> לכל
               הסגל (15 השחקנים יחד). מחירי השחקנים נקבעים בספורט 5.
             </p>
           </Rule>
           <Rule status="verified" title="מגבלת שחקנים מאותה קבוצה">
             <p>
-              עד <SeasonValue state={state} render={(s) => <span className="text-lg font-extrabold text-white">{s.rules.max_players_per_team ?? "—"}</span>} />{" "}
+              עד <SeasonValue state={state} render={(s) => <span className="num text-xl font-extrabold text-snow">{s.rules.max_players_per_team ?? "—"}</span>} />{" "}
               שחקנים מאותו מועדון, בהרכב ובספסל יחד.
             </p>
           </Rule>
@@ -166,7 +165,7 @@ export default function Rules() {
           כל שחקן צובר נקודות לפי אירועי המשחקים שבהם השתתף. הערכים זהים לאלה של מנוע הניקוד, שנבדק מול הניקוד הרשמי של ספורט 5. ערך
           שמופיע פעם אחת חל על כל העמדות.
         </p>
-        <div className="flex items-center gap-2 text-xs text-slate-400">
+        <div className="flex items-center gap-2 text-xs text-ink-300">
           <StatusBadge status="verified" /> טבלת הניקוד
         </div>
         <ScoringTable />
@@ -253,9 +252,9 @@ export default function Rules() {
             ["מגן מחליף", "אינו יכול להחליף חלוץ, גם אם החלוץ לא שיחק."],
             ["מחליף שלא שיחק", "אינו תורם נקודות, ואינו מחליף אף שחקן."],
           ].map(([title, text]) => (
-            <div key={title} className="rounded-2xl bg-white/[0.03] p-3 ring-1 ring-white/10">
-              <p className="font-bold text-white">{title}</p>
-              <p className="mt-0.5 text-slate-300">{text}</p>
+            <div key={title} className="rounded-md border border-ink-700 p-3">
+              <p className="font-bold text-snow">{title}</p>
+              <p className="mt-1 text-ink-200">{text}</p>
             </div>
           ))}
         </div>
@@ -295,13 +294,13 @@ export default function Rules() {
         <div className="grid gap-3 sm:grid-cols-2">
           <Rule status="verified" title="העברות חינם בכל מחזור">
             <p>
-              <SeasonValue state={state} render={(s) => <span className="text-lg font-extrabold text-white">{s.rules.substitutions_per_round ?? "—"}</span>} />{" "}
+              <SeasonValue state={state} render={(s) => <span className="num text-xl font-extrabold text-snow">{s.rules.substitutions_per_round ?? "—"}</span>} />{" "}
               העברות בכל מחזור, לפי נתוני העונה.
             </p>
           </Rule>
           <Rule status="approved" title="נעילת הסגל">
             <p>
-              הסגל ננעל <span className="font-bold text-white">{LOCK_MINUTES_BEFORE_FIRST_KICKOFF} דקות</span> לפני שריקת הפתיחה המתוכננת של
+              הסגל ננעל <span className="font-bold text-snow">{LOCK_MINUTES_BEFORE_FIRST_KICKOFF} דקות</span> לפני שריקת הפתיחה המתוכננת של
               המשחק הראשון במחזור (שעון ישראל).
             </p>
           </Rule>
@@ -323,27 +322,27 @@ export default function Rules() {
           chips.length ? (
             <ul className="grid gap-2 sm:grid-cols-2">
               {chips.map((c) => (
-                <li key={c.code} className="flex items-start justify-between gap-2 rounded-2xl bg-white/[0.03] p-3 ring-1 ring-white/10">
+                <li key={c.code} className="flex items-start justify-between gap-2 rounded-md border border-ink-700 p-3">
                   <span>
-                    <span className="block font-bold text-white">{c.hebrew ?? c.name}</span>
-                    <span className="block text-xs text-slate-400">
+                    <span className="block font-bold text-snow">{c.hebrew ?? c.name}</span>
+                    <span className="block text-xs text-ink-300">
                       <bdi>{c.name}</bdi>
                     </span>
-                    <span className="mt-1 block text-xs text-slate-400">השפעה: טעונה אישור</span>
+                    <span className="mt-1 block text-xs text-ink-300">השפעה: טעונה אישור</span>
                   </span>
                   <StatusBadge status="confirm" />
                 </li>
               ))}
             </ul>
           ) : (
-            <p className="text-slate-400">נתוני העונה אינם כוללים צ׳יפים.</p>
+            <p className="text-ink-300">נתוני העונה אינם כוללים צ׳יפים.</p>
           )
         ) : state.status === "loading" ? (
-          <div className="h-20 animate-pulse rounded-2xl bg-white/5" />
+          <div className="skeleton h-20" />
         ) : (
-          <p className="text-slate-400">רשימת הצ׳יפים אינה זמינה כרגע.</p>
+          <p className="text-ink-300">רשימת הצ׳יפים אינה זמינה כרגע.</p>
         )}
-        <p className="text-xs text-slate-500">השמות בעברית הם תרגום של שמות הצ׳יפים בלבד, ואינם מתארים את השפעתם.</p>
+        <p className="text-xs text-ink-400">השמות בעברית הם תרגום של שמות הצ׳יפים בלבד, ואינם מתארים את השפעתם.</p>
       </RuleSection>
 
       {/* G. Leagues */}
@@ -368,6 +367,8 @@ export default function Rules() {
           </p>
         </Rule>
       </RuleSection>
+      </div>
+      </div>
     </div>
   );
 }

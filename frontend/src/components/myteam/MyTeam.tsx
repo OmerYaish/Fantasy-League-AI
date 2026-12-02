@@ -3,6 +3,8 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 
 import AddPlayersPanel from "@/components/players/AddPlayersPanel";
+import Icon from "@/components/ui/Icon";
+import Modal from "@/components/ui/Modal";
 import PlayerDetails from "@/components/players/PlayerDetails";
 import { api } from "@/lib/api";
 import { cancelDraft, edit, initialDraft, isDirty, saveBlockers, saveDraft, transferSummary, type DraftState } from "@/lib/draft";
@@ -13,7 +15,6 @@ import { knownLockReason, matchdaySchedules, transferWindowState } from "@/lib/t
 import type { Fixture, Player, Season, Team } from "@/lib/types";
 
 import Bench from "./Bench";
-import DetailsPanel from "./DetailsPanel";
 import EditControls from "./EditControls";
 import Pitch from "./Pitch";
 import SquadActions, { type SquadAction } from "./SquadActions";
@@ -113,10 +114,11 @@ export default function MyTeam() {
 
   if (state.status === "error") {
     return (
-      <div className="panel mx-auto mt-10 max-w-md rounded-3xl p-6 text-center ring-1 ring-rose-400/30">
-        <p className="font-semibold text-rose-200">לא ניתן לטעון את הנתונים</p>
-        <p className="mt-1 text-sm text-rose-200/80">{state.message}</p>
-        <button type="button" onClick={() => { setState({ status: "loading" }); setAttempt((n) => n + 1); }} className="mt-4 rounded-xl bg-royal-500 px-5 py-2 text-sm font-semibold text-white hover:bg-royal-400">
+      <div className="mx-auto mt-10 max-w-md sheet p-6 text-center">
+        <Icon name="alert" className="mx-auto h-8 w-8 text-foul" />
+        <p className="display mt-3 text-4xl">לא ניתן לטעון את הנתונים</p>
+        <p className="mt-2 text-sm text-ink-300">{state.message}</p>
+        <button type="button" onClick={() => { setState({ status: "loading" }); setAttempt((n) => n + 1); }} className="btn btn-primary mt-5">
           נסה שוב
         </button>
       </div>
@@ -125,10 +127,11 @@ export default function MyTeam() {
   if (state.status === "loading" || !rules) {
     return (
       <div className="mx-auto max-w-4xl space-y-4" aria-busy="true">
-        <div className="panel h-40 animate-pulse rounded-3xl" />
-        <div className="panel h-28 animate-pulse rounded-3xl" />
-        <div className="pitch h-[28rem] animate-pulse rounded-3xl opacity-60" />
-        <p className="text-center text-sm text-slate-400">טוען את נתוני הקבוצה…</p>
+        <div className="skeleton h-16 w-64" />
+        <div className="skeleton h-24" />
+        <div className="skeleton h-28" />
+        <div className="pitch h-[30rem] opacity-60" />
+        <p className="text-center text-sm text-ink-300">טוען את נתוני הקבוצה…</p>
       </div>
     );
   }
@@ -204,7 +207,7 @@ export default function MyTeam() {
   };
 
   return (
-    <div className={`grid gap-4 ${selectedId !== null ? "lg:grid-cols-[minmax(0,1fr)_24rem]" : ""}`}>
+    <div className="grid gap-6">
       <div className="mx-auto w-full max-w-4xl space-y-4">
         <TeamHeader
           matchdayIndex={current?.index ?? null}
@@ -221,53 +224,52 @@ export default function MyTeam() {
         />
         <TransferCountdown schedules={schedules} />
         {lockReason && now !== null ? (
-          <p className="flex items-center gap-3 rounded-2xl bg-rose-500/10 px-4 py-3 text-sm text-rose-100 ring-1 ring-rose-400/25">
-            <span aria-hidden>🔒</span>
-            {lockReason} אפשר לצפות בקבוצה, אך לא לערוך אותה.
+          <p className="notice notice-error">
+            <Icon name="lock" className="mt-0.5 h-5 w-5 text-foul" />
+            <span>{lockReason} אפשר לצפות בקבוצה, אך לא לערוך אותה.</span>
           </p>
-        ) : (
-          now !== null && (
-            <p className="rounded-2xl bg-white/[0.04] px-4 py-2.5 text-xs text-slate-400 ring-1 ring-white/10">
-              עריכה מקומית: חלון ההעברות הרשמי ייאכף בשרת בשלב הבא, ושינויים כאן אינם הגשה רשמית.
-            </p>
-          )
-        )}
-        {squadIds.length === 0 && !locked && (
-          <p className="flex items-center gap-3 rounded-2xl bg-royal-500/10 px-4 py-3 text-sm text-slate-200 ring-1 ring-royal-400/20">
-            <span aria-hidden className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-royal-500 font-bold text-white">+</span>
-            בנו את הקבוצה: לחצו על „+” במגרש כדי להוסיף שחקן להרכב הפותח, או על „+” בספסל כדי להוסיף מחליף.
-          </p>
-        )}
+        ) : null}
         {notice && (
           <p
             role={notice.tone === "error" ? "alert" : "status"}
-            className={`rounded-2xl px-4 py-2.5 text-sm font-semibold ring-1 ${
-              notice.tone === "error" ? "bg-rose-500/15 text-rose-100 ring-rose-400/30" : "bg-accent/10 text-accent ring-accent/25"
-            }`}
+            className={`notice anim-sheet fixed inset-x-3 top-16 z-40 mx-auto max-w-md bg-ink-900 font-semibold shadow-[0_12px_32px_-12px_rgba(0,0,0,0.9)] lg:top-20 ${notice.tone === "error" ? "notice-error" : "notice-ok"}`}
           >
+            <Icon name={notice.tone === "error" ? "alert" : "check"} className={`mt-0.5 h-5 w-5 ${notice.tone === "error" ? "text-foul" : "text-pass"}`} />
             {notice.text}
           </p>
         )}
-        <div className="flex items-center justify-between px-1">
-          <h2 className="text-sm font-bold text-slate-200">
-            הרכב פותח
+        <div className="flex items-baseline justify-between gap-3 pt-2">
+          <h2 className="flex items-baseline gap-3">
+            <span className="text-xl font-extrabold">הרכב פותח</span>
             {validation.formation && (
-              <span className="ms-2 rounded-full bg-white/10 px-2 py-0.5 text-xs font-semibold text-slate-300">
-                מערך <span className="num">{validation.formation}</span>
+              <span className="text-sm text-ink-300">
+                מערך <span className="num font-bold text-snow">{validation.formation}</span>
               </span>
             )}
           </h2>
-          <span className="rounded-full bg-white/10 px-2.5 py-0.5 text-xs font-semibold text-slate-300">
-            <span className="num">{squadIds.length}/15</span> שחקנים
+          <span className="text-sm text-ink-300">
+            <span className="num font-bold text-snow">{squadIds.length}/15</span> שחקנים
           </span>
         </div>
-        <Pitch squad={squad} rules={rules} players={playersById} clubs={clubs} pointsFor={pointsFor} editable={!locked} onSelectPlayer={setSelectedId} onRemovePlayer={onRemove} onAddSlot={setAddTarget} />
-        <Bench squad={squad} players={playersById} clubs={clubs} pointsFor={pointsFor} editable={!locked} onSelectPlayer={setSelectedId} onRemovePlayer={onRemove} onAddSlot={setAddTarget} />
+        {/* Pitch and dugout are one object: full-bleed on phones, a single rounded surface from sm up. */}
+        <div className="-mx-3 overflow-hidden sm:mx-0 sm:rounded-lg">
+          <Pitch squad={squad} rules={rules} players={playersById} clubs={clubs} pointsFor={pointsFor} editable={!locked} onSelectPlayer={setSelectedId} onRemovePlayer={onRemove} onAddSlot={setAddTarget} />
+          <Bench squad={squad} players={playersById} clubs={clubs} pointsFor={pointsFor} editable={!locked} onSelectPlayer={setSelectedId} onRemovePlayer={onRemove} onAddSlot={setAddTarget} />
+        </div>
+        {now !== null && !locked && (
+          <p className="flex items-start gap-2 text-xs leading-relaxed text-ink-300">
+            <Icon name="info" className="mt-px h-4 w-4 text-ink-400" />
+            <span>
+              {squadIds.length === 0 && <>לחצו על „+” במגרש כדי להוסיף שחקן להרכב, או בספסל כדי להוסיף מחליף. </>}
+              עריכה מקומית: חלון ההעברות הרשמי ייאכף בשרת בשלב הבא, ושינויים כאן אינם הגשה רשמית.
+            </span>
+          </p>
+        )}
         <EditControls issues={blockers} dirty={dirty} everSaved={everSaved} locked={locked} onSave={onSave} onCancel={onCancel} />
       </div>
 
       {selectedId !== null && (
-        <DetailsPanel onClose={closeDetails}>
+        <Modal label="פרטי שחקן" onClose={closeDetails}>
           <PlayerDetails
             playerId={selectedId}
             fallback={selected}
@@ -275,7 +277,7 @@ export default function MyTeam() {
             clubs={clubs}
             actions={selected && <SquadActions squad={squad} player={selected} players={playersById} locked={locked} onAction={onAction} />}
           />
-        </DetailsPanel>
+        </Modal>
       )}
 
       {addTarget && (

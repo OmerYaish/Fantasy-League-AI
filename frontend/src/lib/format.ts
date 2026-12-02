@@ -14,10 +14,15 @@ export const POSITION_LINE_LABEL: Record<Position, string> = {
   FWD: "התקפה",
 };
 
-/** 7000000 -> "7.0 מ׳" (מיליון). */
+/**
+ * 8500000 -> "9 מ׳" (מיליון), rounded for display only; the numeric values stay exact everywhere else.
+ * The text is wrapped in a right-to-left isolate (U+2067 … U+2069), so "מ׳" always sits visually to the
+ * left of the number, even inside left-to-right number styling.
+ */
 export function formatPrice(price: number | null | undefined): string {
   if (price === null || price === undefined) return "—";
-  return `${(price / 1_000_000).toFixed(1)} מ׳`;
+  const millions = Math.round(price / 1_000_000) || 0; // `|| 0` turns -0 into 0
+  return `⁧${millions} מ׳⁩`;
 }
 
 /** Points, with an em dash when not available (never a made-up zero). */

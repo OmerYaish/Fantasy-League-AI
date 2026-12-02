@@ -6,11 +6,12 @@ import { formatPoints, formatPrice, POSITION_LABEL } from "@/lib/format";
 import type { SlotTarget } from "@/lib/lineup";
 import type { Player, Team } from "@/lib/types";
 
+import Icon from "@/components/ui/Icon";
+import Modal from "@/components/ui/Modal";
+
 import PlayerDetails from "./PlayerDetails";
 import PlayerFilters, { EMPTY_FILTERS, filterPlayers, type PlayerFilterValues } from "./PlayerFilters";
 import PlayerPortrait from "./PlayerPortrait";
-
-const PAGE = 50;
 
 function PlayerRow({
   player,
@@ -26,29 +27,24 @@ function PlayerRow({
   onAdd: () => void;
 }) {
   return (
-    <li className={`flex items-center gap-3 rounded-2xl p-2 ring-1 transition-colors ${inSquad ? "bg-royal-500/10 ring-royal-400/25" : "bg-white/[0.04] ring-white/10 hover:bg-white/[0.08]"}`}>
+    <li className={`flex items-center gap-3 px-3 py-2 transition-colors [contain-intrinsic-size:auto_57px] [content-visibility:auto] ${inSquad ? "bg-royal-900/60" : "hover:bg-ink-850"}`}>
       <button type="button" onClick={onDetails} className="flex min-w-0 flex-1 items-center gap-3 text-start" aria-label={`פרטי ${player.name ?? ""}`}>
-        <PlayerPortrait src={player.image_url} clubLogo={club?.logo_url} size={44} />
+        <PlayerPortrait src={player.image_url} clubLogo={club?.logo_url} size={40} framed={false} />
         <span className="min-w-0">
-          <span className="block truncate font-semibold">{player.name ?? "—"}</span>
-          <span className="block truncate text-xs text-slate-400">
+          <span className="block truncate font-bold">{player.name ?? "—"}</span>
+          <span className="flex items-center gap-1.5 truncate text-xs text-ink-300">
             {club?.name ?? "—"} · {player.position ? POSITION_LABEL[player.position] : "—"}
-            {inSquad && <span className="ms-1.5 rounded bg-royal-500/30 px-1.5 text-[10px] font-bold text-white">בקבוצה</span>}
+            {inSquad && <span className="ms-1 font-bold text-spark-hi">· בקבוצה</span>}
           </span>
         </span>
       </button>
-      <span className="w-[4.25rem] rounded-lg bg-royal-500/15 py-1 text-center text-sm font-bold tabular-nums text-white">{formatPrice(player.price)}</span>
-      <span className="w-9 text-center text-sm font-semibold tabular-nums text-slate-300" title="נקודות העונה">
+      <span className="num w-14 text-center text-lg font-bold">{formatPrice(player.price)}</span>
+      <span className="num w-8 text-center text-ink-300" title="נקודות העונה">
         {formatPoints(player.official_points)}
       </span>
       {/* Every player stays listed; whether the addition is allowed is checked when "+" is pressed. */}
-      <button
-        type="button"
-        onClick={onAdd}
-        aria-label={`הוספת ${player.name ?? "השחקן"} לקבוצה`}
-        className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-royal-500 text-lg font-bold leading-none text-white shadow-md shadow-royal-600/30 hover:bg-royal-400"
-      >
-        +
+      <button type="button" onClick={onAdd} aria-label={`הוספת ${player.name ?? "השחקן"} לקבוצה`} className="btn btn-primary h-10 min-h-10 w-10 shrink-0 p-0">
+        <Icon name="plus" className="h-5 w-5" />
       </button>
     </li>
   );
@@ -75,7 +71,6 @@ export default function AddPlayersPanel({
   onClose: () => void;
 }) {
   const [filters, setFilters] = useState<PlayerFilterValues>({ ...EMPTY_FILTERS, position: target.position });
-  const [limit, setLimit] = useState(PAGE);
   const [detailsId, setDetailsId] = useState<number | null>(null);
   const [error, setError] = useState<string | null>(null);
   const tryAdd = (player: Player) => setError(onSelect(player));
@@ -96,111 +91,102 @@ export default function AddPlayersPanel({
 
   return (
     <>
-      <div aria-hidden onClick={onClose} className="fixed inset-0 z-40 bg-black/65 backdrop-blur-[2px]" />
-      <div
-        role="dialog"
-        aria-modal="true"
-        aria-label="הוספת שחקנים"
-        className="fixed inset-y-0 end-0 z-50 flex w-full max-w-lg flex-col border-s border-white/10 bg-navy-900 shadow-2xl shadow-black/60"
-      >
-        <header className="relative overflow-hidden bg-gradient-to-bl from-royal-600 to-navy-800 p-4">
-          <div className="relative flex items-center justify-between gap-2">
+      <div aria-hidden onClick={onClose} className="anim-fade fixed inset-0 z-40 bg-ink-950/75" />
+      <div role="dialog" aria-modal="true" aria-label="הוספת שחקנים" className="anim-drawer fixed inset-y-0 end-0 z-50 flex w-full max-w-lg flex-col border-s border-ink-600 bg-ink-900 shadow-[0_0_60px_rgba(0,0,0,0.6)]">
+        <header className="band px-4 pb-3 pt-4">
+          <div className="flex items-start justify-between gap-2">
             <div>
-              <h2 className="text-xl font-extrabold">הוספת שחקנים</h2>
-              <p className="mt-0.5 inline-flex items-center gap-1.5 rounded-full bg-black/25 px-2.5 py-0.5 text-xs font-semibold text-white/90">
+              <h2 className="display text-xl">הוספת שחקן</h2>
+              <p className="tag mt-1 text-snow-dim">
                 {target.kind === "starter" ? "להרכב הפותח" : "לספסל"} · {POSITION_LABEL[target.position]}
               </p>
             </div>
-            <button type="button" onClick={onClose} className="rounded-xl bg-black/20 px-3 py-1.5 text-sm text-white hover:bg-black/35">
-              סגירה ✕
+            <button type="button" onClick={onClose} className="btn min-h-9 border border-white/30 px-3 py-1 text-sm hover:bg-royal-700">
+              <Icon name="close" className="h-4 w-4" />
+              סגירה
             </button>
           </div>
         </header>
         {error && (
-          <div role="alert" className="flex items-start justify-between gap-3 border-b border-rose-400/30 bg-rose-500/15 px-4 py-3 text-sm font-semibold text-rose-100">
-            <span>{error}</span>
-            <button type="button" onClick={() => setError(null)} aria-label="סגירת ההודעה" className="text-rose-200 hover:text-white">
-              ✕
+          <div role="alert" className="notice notice-error m-4 mb-0 justify-between font-semibold">
+            <span className="flex items-start gap-2">
+              <Icon name="alert" className="mt-0.5 h-4 w-4 text-foul" />
+              {error}
+            </span>
+            <button type="button" onClick={() => setError(null)} aria-label="סגירת ההודעה" className="text-current hover:text-white">
+              <Icon name="close" className="h-4 w-4" />
             </button>
           </div>
         )}
 
-        {detailsId !== null ? (
-          <div className="flex-1 overflow-y-auto p-4">
-            <button type="button" onClick={() => setDetailsId(null)} className="mb-3 rounded-xl bg-white/5 px-3 py-1.5 text-sm font-semibold text-royal-400 hover:bg-white/10">
-              → חזרה לרשימה
-            </button>
-            <PlayerDetails
-              playerId={detailsId}
-              fallback={detailsPlayer}
-              teamName={teamName}
-              clubs={clubs}
-              actions={
-                detailsPlayer && (
-                  <button
-                    type="button"
-                    onClick={() => tryAdd(detailsPlayer)}
-                    className="w-full rounded-xl bg-royal-500 py-2.5 text-sm font-bold text-white hover:bg-royal-400"
-                  >
-                    הוספה {target.kind === "starter" ? "להרכב הפותח" : "לספסל"}
-                  </button>
-                )
-              }
-            />
-          </div>
-        ) : (
+        {
           <>
-            <div className="space-y-2 border-b border-white/10 p-4">
+            <div className="space-y-2 border-b border-ink-700 p-4">
               <PlayerFilters
                 values={filters}
-                onChange={(v) => {
-                  setFilters(v);
-                  setLimit(PAGE);
-                }}
+                onChange={setFilters}
                 teams={sortedTeams}
                 prices={prices}
               />
-              <p className="text-xs text-slate-400">
-                <span className="tabular-nums">{results.length}</span> שחקנים · ממוינים לפי מחיר, מהיקר לזול
+              <p className="text-xs font-semibold text-ink-300">
+                <span className="num text-sm text-snow">{results.length}</span> שחקנים · ממוינים לפי מחיר, מהיקר לזול
               </p>
             </div>
-            <div className="flex-1 overflow-y-auto p-4">
+            <div className="flex-1 overflow-y-auto">
               {results.length === 0 ? (
-                <p className="text-center text-sm text-slate-400">לא נמצאו שחקנים התואמים לסינון</p>
+                <div className="px-6 py-12 text-center">
+                  <Icon name="search" className="mx-auto h-8 w-8 text-ink-500" />
+                  <p className="mt-2 font-semibold">לא נמצאו שחקנים התואמים לסינון</p>
+                  <p className="mt-1 text-sm text-ink-300">נסו להרחיב את טווח המחירים או לבחור קבוצה אחרת.</p>
+                </div>
               ) : (
                 <>
-                  <div className="mb-1.5 flex gap-3 px-2 text-[11px] font-semibold text-slate-500">
+                  <div className="sticky top-0 z-10 flex gap-3 border-b border-ink-700 bg-ink-900 px-3 py-1.5 text-xs font-bold text-ink-400">
                     <span className="flex-1">שחקן</span>
-                    <span className="w-[4.25rem] text-center">מחיר</span>
-                    <span className="w-9 text-center">נק׳</span>
-                    <span className="w-8" />
+                    <span className="w-14 text-center">מחיר</span>
+                    <span className="w-8 text-center">נק׳</span>
+                    <span className="w-10" />
                   </div>
-                  <ul className="space-y-1.5">
-                    {results.slice(0, limit).map((p) => (
-                      <PlayerRow
-                        key={p.id}
-                        player={p}
-                        club={clubs.get(p.team_id)}
-                        inSquad={squadIds.has(p.id)}
-                        onDetails={() => setDetailsId(p.id)}
-                        onAdd={() => tryAdd(p)}
-                      />
+                  <ul className="divide-y divide-ink-700">
+                    {results.map((p) => (
+                      <PlayerRow key={p.id} player={p} club={clubs.get(p.team_id)} inSquad={squadIds.has(p.id)} onDetails={() => setDetailsId(p.id)} onAdd={() => tryAdd(p)} />
                     ))}
                   </ul>
-                  {limit < results.length && (
-                    <button type="button" onClick={() => setLimit((n) => n + PAGE)} className="mt-3 w-full rounded-xl bg-white/5 py-2.5 text-sm font-semibold ring-1 ring-white/10 hover:bg-white/10">
-                      הצגת שחקנים נוספים
-                    </button>
-                  )}
                 </>
               )}
             </div>
-            <footer className="border-t border-white/10 p-3 text-center text-xs text-slate-500">
+            <footer className="border-t border-ink-700 px-4 py-3 pb-[calc(0.75rem+env(safe-area-inset-bottom))] text-center text-xs text-ink-400">
               השחקן יתווסף לטיוטת הקבוצה בדף זה בלבד. יש לשמור את הקבוצה כדי לשמור את השינויים מקומית.
             </footer>
           </>
-        )}
+        }
       </div>
+      {detailsId !== null && (
+        <Modal label="פרטי שחקן" onClose={() => setDetailsId(null)} zIndex={70}>
+          <PlayerDetails
+            playerId={detailsId}
+            fallback={detailsPlayer}
+            teamName={teamName}
+            clubs={clubs}
+            actions={
+              detailsPlayer && (
+                <div className="space-y-2">
+                  {error && (
+                    <p role="alert" className="notice notice-error font-semibold">
+                      <Icon name="alert" className="mt-0.5 h-4 w-4 text-foul" />
+                      {error}
+                    </p>
+                  )}
+                  <button type="button" onClick={() => tryAdd(detailsPlayer)} className="btn btn-primary w-full">
+                    <Icon name="plus" className="h-4 w-4" />
+                    הוספה {target.kind === "starter" ? "להרכב הפותח" : "לספסל"}
+                  </button>
+                </div>
+              )
+            }
+          />
+        </Modal>
+      )}
     </>
   );
 }

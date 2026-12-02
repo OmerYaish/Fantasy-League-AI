@@ -1,4 +1,4 @@
-import { POSITION_LABEL } from "@/lib/format";
+﻿import { POSITION_LABEL } from "@/lib/format";
 import { type SlotTarget, type Squad } from "@/lib/lineup";
 import { POSITIONS, type Player, type Team } from "@/lib/types";
 
@@ -6,7 +6,7 @@ import EmptySlot from "./EmptySlot";
 import PlayerCard from "./PlayerCard";
 import { roleOf } from "./Pitch";
 
-/** Four substitutes: always exactly one slot per position. */
+/** The dugout along the pitch's edge: always exactly one substitute per position. */
 export default function Bench({
   squad,
   players,
@@ -27,20 +27,20 @@ export default function Bench({
   onAddSlot: (target: SlotTarget) => void;
 }) {
   return (
-    <section aria-labelledby="bench-title" className="panel rounded-3xl px-3 pb-4 pt-3">
-      <div className="mb-3 flex items-center justify-between">
-        <h2 id="bench-title" className="text-sm font-bold">
-          ספסל המחליפים
+    <section aria-labelledby="bench-title" className="relative border-t-2 border-grass-900 bg-ink-850 px-2 pb-5 pt-4 sm:px-6">
+      <div className="relative mb-3 flex items-baseline justify-between px-1">
+        <h2 id="bench-title" className="text-base font-extrabold">
+          ספסל
         </h2>
-        <span className="text-[11px] text-slate-400">מחליף אחד לכל עמדה</span>
+        <span className="text-xs font-semibold text-ink-300">מחליף אחד לכל עמדה</span>
       </div>
-      <div className="grid grid-cols-4 justify-items-center gap-1 rounded-2xl bg-gradient-to-b from-pitch-800/60 to-pitch-900/60 py-3 ring-1 ring-white/5">
+      <div className="relative grid grid-cols-4 justify-items-center gap-1 sm:mx-auto sm:max-w-xl">
         {POSITIONS.map((position) => {
           const id = squad.bench[position];
           const player = id === null ? undefined : players.get(id);
           return (
             <div key={position} className="flex flex-col items-center gap-1.5">
-              <span className="rounded-full bg-black/30 px-2 text-[10px] font-semibold text-slate-300">{POSITION_LABEL[position]}</span>
+              <span className="text-2xs font-bold text-ink-300">{POSITION_LABEL[position]}</span>
               {player ? (
                 <PlayerCard
                   player={player}
@@ -51,7 +51,7 @@ export default function Bench({
                   onRemove={editable ? onRemovePlayer : undefined}
                 />
               ) : (
-                <EmptySlot label={POSITION_LABEL[position]} disabled={!editable} onAdd={() => onAddSlot({ kind: "bench", position })} />
+                <EmptySlot label={POSITION_LABEL[position]} showLabel={false} disabled={!editable} onAdd={() => onAddSlot({ kind: "bench", position })} />
               )}
             </div>
           );
