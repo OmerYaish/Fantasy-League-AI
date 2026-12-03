@@ -576,18 +576,25 @@ current squad when another tab or device saved first (compare-and-set on `versio
 squad is locked. The rules are shared with the frontend through `shared/squad-validation-cases.json`.
 
 **Lock and reopening** (server-enforced, Asia/Jerusalem, `app/services/squad_window.py`):
-- a matchday locks exactly 60 minutes before its earliest kickoff and stays locked throughout;
+- a matchday locks at Sport5's transfer deadline, 30 minutes before its earliest kickoff, and stays locked
+  throughout. Where Sport5 states the deadline of its current round (`exchangeEndDate`, stored as the
+  season's `transfer_window_end`), it must equal that time, or the schedule is unverifiable;
 - editing reopens at 08:00 on the calendar day after the last match actually finished (Sport5's
   confirmed end time), only once every match of every locked matchday is final, and never past the next
-  matchday's lock;
-- missing or inconsistent fixture data fails closed (`423`, Hebrew message).
+  matchday's lock. **This is the only deliberate difference from Sport5**, which reopens at 11:00;
+- missing or inconsistent fixture data, or a Sport5 deadline that contradicts the fixtures, fails closed
+  (`423`, Hebrew message).
 
 ## Matchday locks and transfers
 
-**Deadlines** (approved rules, Asia/Jerusalem, enforced by the server): a matchday locks exactly 60 minutes
-before its earliest kickoff and stays locked throughout; editing reopens at 08:00 on the day after its last
-match actually finished, once every result is final, and never past the next matchday's lock. Missing,
-postponed or inconsistent fixture data keeps editing closed.
+**Rule source.** Transfer, substitution, deadline and stage rules follow Sport5's Fantasy Champions League
+(season feed and FAQ), never UEFA Fantasy. The one approved exception is the 08:00 reopening (Sport5: 11:00).
+
+**Deadlines** (Asia/Jerusalem, enforced by the server): a matchday locks 30 minutes before its earliest
+kickoff (Sport5's deadline, checked against Sport5's stated `exchangeEndDate`) and stays locked throughout;
+editing reopens at 08:00 on the day after its last match actually finished, once every result is final, and
+never past the next matchday's lock. Missing, postponed or inconsistent fixture data keeps editing closed.
+The frontend shows the server's times only; it derives the lead time from the server's kickoff and lock.
 
 **Snapshots.** At each lock, `squad_locks` receives one immutable document per participating user (unique
 index on `user_id, season_id, round_id`): the squad exactly as last committed before the lock (players,
@@ -599,11 +606,23 @@ saved team was created are tracked, so earlier matchdays are never back-filled f
 
 **Transfers** (`app/services/transfers.py`). The baseline is the user's most recent snapshot. A transfer is
 a player in the saved squad who is absent from it, so restoring a player costs nothing and starter/bench
-moves and captaincy changes are free; repeated saves never move the baseline. Three per matchday; a fourth
-is refused (`422 transfer_limit_exceeded`, Hebrew message; no point deductions, no rollover). Without any
-snapshot a user is in initial creation (unlimited changes until their first lock). A user who misses a
-matchday keeps their last genuine snapshot as the baseline. `GET /api/me/team` returns the server's
-`transfers` (mode, used, remaining, baseline); clients never send transfer counts.
+moves and captaincy changes are free; repeated saves never move the baseline. The allowance per matchday
+is Sport5's season value (`availableSubstitutions`, stored as `rules.substitutions_per_round`; 3 in season
+12); exceeding it is refused (`422 transfer_limit_exceeded`, Hebrew message; no point deductions, no
+rollover). If the season has no valid value, saves with transfers are refused (`423
+transfer_rules_unavailable`) rather than guessed. Without any snapshot a user is in initial creation
+(unlimited changes until their first lock). A user who misses a matchday keeps their last genuine snapshot
+as the baseline. `GET /api/me/team` returns the server's `transfers` (mode, used, remaining, limit,
+baseline); clients never send transfer counts.
+
+**Stage transitions.** Sport5 allows unlimited transfers at the end of each stage, but its data has no
+machine-readable stage boundaries (all rounds of a season share one stage id; knockout rounds differ only
+by free-text titles). A window is unlimited (`mode: stage_transition`) only before a round listed in
+`VERIFIED_STAGE_START_ROUNDS` (`app/services/transfers.py`), which is empty until boundaries are confirmed
+with Sport5. `VERIFIED_LEAGUE_PHASE_ROUNDS` lists the confirmed league-phase matchdays (season 12: rounds
+285–292). Before any other round (e.g. a knockout round added later) the per-matchday allowance still
+applies, so nothing is blocked, but `transfers.stage_verified` is `false` and `lock-squads` prints a
+non-blocking readiness warning until the stage rules are confirmed. Chips (including Sport5's "11 transfers" chip) are not implemented.
 
 **Race safety.**
 - Every save is one conditional MongoDB write that applies only while the database clock (`$$NOW`) is

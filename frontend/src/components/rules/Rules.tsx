@@ -15,7 +15,7 @@ import {
   SCORING,
   UNVERIFIED_CARD_COMBOS,
 } from "@/lib/scoringRules";
-import { LOCK_MINUTES_BEFORE_FIRST_KICKOFF, REOPEN_LOCAL_TIME } from "@/lib/transferWindow";
+import { REOPEN_LOCAL_TIME, SPORT5_REOPEN_LOCAL_TIME } from "@/lib/transferWindow";
 import { POSITIONS, type Season } from "@/lib/types";
 
 import { Calc, Example, Rule, RuleSection, STATUS_LEGEND, StatusBadge } from "./RuleBlocks";
@@ -295,26 +295,36 @@ export default function Rules() {
           <Rule status="verified" title="העברות חינם בכל מחזור">
             <p>
               <SeasonValue state={state} render={(s) => <span className="num text-xl font-extrabold text-snow">{s.rules.substitutions_per_round ?? "—"}</span>} />{" "}
-              העברות בכל מחזור, לפי נתוני העונה.
+              העברות בכל מחזור, לפי נתוני העונה של ספורט 5. לפני תחילת הליגה (בניית הסגל הראשונה) אין הגבלה.
             </p>
           </Rule>
-          <Rule status="approved" title="נעילת הסגל">
+          <Rule status="verified" title="נעילת הסגל">
             <p>
-              הסגל ננעל <span className="font-bold text-snow">{LOCK_MINUTES_BEFORE_FIRST_KICKOFF} דקות</span> לפני שריקת הפתיחה המתוכננת של
-              המשחק הראשון במחזור (שעון ישראל).
+              לפי ספורט 5, ההעברות נסגרות <span className="font-bold text-snow">חצי שעה</span> לפני שריקת הפתיחה המתוכננת של המשחק הראשון
+              במחזור (שעון ישראל). השרת בודק שמועד הסגירה שספורט 5 מפרסם תואם את מועדי המשחקים; אם אינו תואם, עריכת הקבוצה נחסמת.
             </p>
           </Rule>
         </div>
+        <Rule status="confirm" title="העברות ללא הגבלה במעבר בין שלבים">
+          <p>
+            לפי ספורט 5, בסיום כל שלב בטורניר מתאפשרות העברות ללא הגבלה. נתוני ספורט 5 אינם מסמנים היכן מסתיים כל שלב (כל מחזורי העונה
+            משויכים לאותו שלב), ולכן האפשרות תופעל רק אחרי שגבולות השלבים יאומתו מול ספורט 5. עד אז חלה בכל חלון המכסה הרגילה למחזור.
+          </p>
+        </Rule>
         <Rule status="confirm" title="העברות מעבר למכסה">
           <p>
             כרגע לא ניתן לשמור סגל עם יותר העברות מהמותר. האם יתאפשרו העברות נוספות תמורת הורדת נקודות — ובכמה — טרם הוחלט.
           </p>
         </Rule>
-        <Rule status="approved" title="פתיחה מחדש של חלון ההעברות">
+        <Rule status="approved" title="פתיחה מחדש של חלון ההעברות (החריגה היחידה מספורט 5)">
           <p>
             החלון נפתח מחדש ב־<span className="font-bold text-snow">{REOPEN_LOCAL_TIME}</span> (שעון ישראל) ביום שאחרי שהמשחק האחרון של
             המחזור הסתיים בפועל, ורק אחרי שכל משחקי המחזור הסתיימו סופית. משחק שנדחה או שתוצאתו לא אושרה משאיר את הסגל נעול, והפתיחה
             לעולם אינה עוקפת את הנעילה של המחזור הבא. הנעילה והפתיחה נאכפות בשרת.
+          </p>
+          <p className="mt-2 text-ink-300">
+            זו ההחלטה היחידה שחורגת מכללי ספורט 5, שבהם החלון נפתח ב־{SPORT5_REOPEN_LOCAL_TIME}. כל שאר כללי ההעברות, החילופים והנעילה
+            נלקחים מספורט 5.
           </p>
         </Rule>
       </RuleSection>

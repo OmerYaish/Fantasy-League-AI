@@ -414,7 +414,8 @@ async def run_lock_squads(round_id: int | None, dry_run: bool, check: bool) -> i
     from app.repositories.squad_locks import LockStore
     from app.repositories.teams import TeamStore
     from app.services.matchday_locks import LOCK_JOB_GRACE, overdue_rounds, run_locks
-    from app.services.squad_window import matchday_schedule
+    from app.services.squad_window import FeedDeadline, matchday_schedule
+    from app.services.transfers import TransferPolicy
 
     try:
         mongo = create_client(settings)  # an SRV address is resolved here: offline or invalid fails early
@@ -435,10 +436,18 @@ async def run_lock_squads(round_id: int | None, dry_run: bool, check: bool) -> i
             return 1
         now = now_utc()
         try:
-            matchdays, _ = matchday_schedule(season.rounds, await repo.fixtures(season.id), now)
+            # The same Sport5 deadline check as the API (app.api.teams.feed_deadline).
+            matchdays, _ = matchday_schedule(season.rounds, await repo.fixtures(season.id), now, FeedDeadline.of_season(season))
         except DeadlineUnverifiable as exc:
             print(f"Squad locks not run: the matchday schedule cannot be verified ({exc}).", file=sys.stderr)
             return 1
+        # Readiness only (never changes the exit code): upcoming rounds whose stage rules are unconfirmed.
+        upcoming = [r.id for r in season.rounds if r.id not in {m.round_id for m in matchdays if m.locks_at <= now}]
+        unverified = TransferPolicy.for_season(season).unverified_rounds(upcoming)
+        if unverified:
+            print(f"WARNING (readiness, non-blocking): season {season.id} rounds {unverified} have unverified Sport5 "
+                  "stage-transition rules; their windows use the per-matchday allowance until confirmed "
+                  "(app/services/transfers.py).")
         if check:
             overdue = [m for m in overdue_rounds(matchdays, await teams.earliest_created_at(season.id),
                                                  await locks.round_locks(season.id), now)

@@ -27,8 +27,8 @@ from app.services.deadlines import DeadlineUnverifiable
 from app.services.fantasy_queries import DataNotSyncedError
 from app.services.matchday_locks import gate_window, moved_after_lock, overdue_rounds
 from app.services.squad_rules import SquadIn, SquadRules, validate_squad
-from app.services.squad_window import SquadWindow, matchday_schedule, squad_window
-from app.services.transfers import limit_message, transfer_status
+from app.services.squad_window import FeedDeadline, SquadWindow, matchday_schedule, squad_window
+from app.services.transfers import TransferPolicy, limit_message, transfer_status
 
 router = APIRouter(tags=["teams"])
 
@@ -85,14 +85,24 @@ async def current_season(repo: FantasyRepository) -> Season:
     return season
 
 
+def feed_deadline(season: Season) -> FeedDeadline:
+    """Sport5's stated deadline for its current round, checked against the fixtures' lock time."""
+    return FeedDeadline.of_season(season)
+
+
+def upcoming_round(window: SquadWindow) -> int | None:
+    return window.next_matchday.round_id if window.next_matchday else None
+
+
 async def window_for(repo: FantasyRepository, teams: TeamStore, locks: LockStore, season: Season, now) -> SquadWindow:
     """The schedule's window, kept closed while a tracked matchday lock has not finished capturing squads."""
     fixtures = await repo.fixtures(season.id)
-    window = squad_window(season.rounds, fixtures, now)
+    feed = feed_deadline(season)
+    window = squad_window(season.rounds, fixtures, now, feed)
     if not window.editable:
         return window
     try:
-        matchdays, _ = matchday_schedule(season.rounds, fixtures, now)
+        matchdays, _ = matchday_schedule(season.rounds, fixtures, now, feed)
     except DeadlineUnverifiable:  # squad_window already failed closed on this; kept for safety
         return window
     records = await locks.round_locks(season.id)
@@ -145,7 +155,7 @@ async def my_team(user: CurrentUser, repo: Repo, teams: Teams, locks: Locks, now
         unavailable = sorted(set(ids) - set(pool))
     window = await window_for(repo, teams, locks, season, now)
     baseline = await locks.latest_snapshot(user.key, season.id)
-    transfers = transfer_status(team.squad if team else None, baseline)
+    transfers = transfer_status(team.squad if team else None, baseline, TransferPolicy.for_season(season), upcoming_round(window))
     return JSONResponse({"season_id": season.id, "team": team_body(team, unavailable), "window": window.as_dict(),
                          "transfers": transfers.as_dict()}, headers=NO_STORE)
 
@@ -175,7 +185,12 @@ async def save_my_team(body: TeamSaveIn, user: CurrentUser, _: SameOrigin, repo:
     # Transfers are counted by the server from player ids against the user's last locked squad; nothing the
     # client sends about transfers is used.
     baseline = await locks.latest_snapshot(user.key, season.id)
-    transfers = transfer_status(body.squad.canonical(), baseline)
+    policy = TransferPolicy.for_season(season)
+    transfers = transfer_status(body.squad.canonical(), baseline, policy, upcoming_round(window))
+    if transfers.rules_unavailable:
+        return error(423, "transfer_rules_unavailable",
+                     "לא ניתן לאמת כרגע את מספר ההעברות המותר במחזור, ולכן שמירת הקבוצה חסומה זמנית. נסו שוב מאוחר יותר.",
+                     window=window.as_dict())
     if transfers.exceeded:
         return error(422, "transfer_limit_exceeded", limit_message(transfers), transfers=transfers.as_dict())
 
@@ -199,4 +214,5 @@ async def save_my_team(body: TeamSaveIn, user: CurrentUser, _: SameOrigin, repo:
                      "הקבוצה עודכנה בינתיים בחלון או במכשיר אחר. טענו את הגרסה השמורה העדכנית לפני שמירה נוספת.",
                      current=team_body(current))
     return JSONResponse({"season_id": season.id, "team": team_body(team), "window": window.as_dict(),
-                         "transfers": transfer_status(team.squad, baseline).as_dict()}, headers=NO_STORE)
+                         "transfers": transfer_status(team.squad, baseline, policy, upcoming_round(window)).as_dict()},
+                        headers=NO_STORE)

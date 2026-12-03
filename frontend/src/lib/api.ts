@@ -58,9 +58,13 @@ export interface TransferBaselineDto {
 
 /** Server-counted transfers of the saved squad against the last locked squad. */
 export interface TransfersDto {
-  mode: "initial" | "transfers"; // initial: no locked squad yet, changes are unlimited until the first lock
-  free_per_matchday: number;
+  // initial: no locked squad yet, unlimited until the first lock; stage_transition: a Sport5 stage boundary
+  // verified on the server, unlimited for this window; transfers: Sport5's per-matchday allowance.
+  mode: "initial" | "transfers" | "stage_transition";
+  free_per_matchday: number | null; // Sport5's season value; null when the feed did not provide it
   limit: number | null;
+  rules_unavailable?: boolean; // the allowance cannot be verified: the server refuses transfers
+  stage_verified?: boolean; // false: per-matchday allowance applied, but this window's Sport5 stage rules are unconfirmed
   used: number;
   remaining: number | null;
   players_in: number[];

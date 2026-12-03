@@ -1,15 +1,19 @@
 // Squad-editing window. The server is authoritative (GET /api/transfer-window, PUT /api/me/team enforces
 // it); this module only turns its answer into UI state.
 //
-// Approved rules (computed on the server, Asia/Jerusalem):
-// - a matchday locks exactly 60 minutes before its earliest scheduled kickoff and stays locked throughout;
-// - editing reopens at 08:00 on the day after the matchday's last match actually finished, once every
-//   match is confirmed final; never after the next matchday's lock.
+// Rules (computed on the server, Asia/Jerusalem), following Sport5's Fantasy Champions League:
+// - a matchday locks at Sport5's deadline, half an hour before its earliest scheduled kickoff, and stays
+//   locked throughout. The client never assumes that lead time: it shows the server's lock time and derives
+//   the lead from the server's own kickoff and lock times;
+// - the one approved exception to Sport5: editing reopens at 08:00 (Sport5: 11:00) on the day after the
+//   matchday's last match actually finished, once every match is confirmed final; never after the next
+//   matchday's lock.
 // The client adds one fail-closed step: once the server's closing time has passed, the page locks
 // without waiting for the next refresh.
 
-export const LOCK_MINUTES_BEFORE_FIRST_KICKOFF = 60;
+/** The approved exception to Sport5's 11:00 reopening (documentation only; the server decides). */
 export const REOPEN_LOCAL_TIME = "08:00";
+export const SPORT5_REOPEN_LOCAL_TIME = "11:00";
 
 /** One matchday as the server reports it (ISO times with offset). */
 export interface WindowMatchdayDto {
@@ -38,6 +42,7 @@ export interface MatchdaySchedule {
   roundId: number;
   index: number | null;
   locksAtMs: number;
+  firstKickoffMs: number | null;
 }
 
 export type TransferWindowState =
@@ -59,7 +64,13 @@ function ms(value: string | null | undefined): number | null {
 
 function schedule(m: WindowMatchdayDto | null): MatchdaySchedule | null {
   const locksAtMs = ms(m?.locks_at);
-  return m && locksAtMs !== null ? { roundId: m.round_id, index: m.index, locksAtMs } : null;
+  return m && locksAtMs !== null ? { roundId: m.round_id, index: m.index, locksAtMs, firstKickoffMs: ms(m.first_kickoff) } : null;
+}
+
+/** Minutes between the server's lock time and the matchday's first kickoff, or null when unknown. */
+export function lockLeadMinutes(m: MatchdaySchedule | null): number | null {
+  if (!m || m.firstKickoffMs === null || m.firstKickoffMs <= m.locksAtMs) return null;
+  return Math.round((m.firstKickoffMs - m.locksAtMs) / 60_000);
 }
 
 function label(m: MatchdaySchedule | null): string {

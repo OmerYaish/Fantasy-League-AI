@@ -21,7 +21,7 @@ from app.repositories.teams import TeamStore, TeamWriteRefused
 from app.services.deadlines import DeadlineUnverifiable
 from app.services.matchday_locks import run_locks
 from app.services.squad_window import matchday_schedule
-from app.services.transfers import transfer_status
+from app.services.transfers import TransferPolicy, transfer_status
 from tests.db.fake_mongo import FakeDatabase
 from tests.teams.data import LEAGUE, SEASON_ID, fixture, league_fixtures, league_players, league_rounds, seed, squad, swap
 from tests.teams.test_teams_api import SAME_ORIGIN, settings
@@ -32,8 +32,8 @@ BEFORE = datetime(2026, 9, 1, 12, 0, tzinfo=IL)  # before matchday 1 locks
 
 
 def lock(i: int) -> datetime:
-    """Matchday i+1 locks at 18:45, an hour before its 19:45 kickoff."""
-    return datetime.combine(date(2026, 9, 16) + timedelta(days=14 * i), time(18, 45), tzinfo=IL)
+    """Matchday i+1 locks at 19:15, Sport5's deadline half an hour before its 19:45 kickoff."""
+    return datetime.combine(date(2026, 9, 16) + timedelta(days=14 * i), time(19, 15), tzinfo=IL)
 
 
 def between(i: int) -> datetime:
@@ -481,9 +481,10 @@ class TransferTest(LockTestCase):
         self.lock_first_matchday()
         base = LockStore(self.db)
         snap = asyncio.run(base.latest_snapshot(self.alice.user.key, SEASON_ID))
-        self.assertEqual(transfer_status(swap(swap(squad(), 14, 15), 15, 14), snap).used, 0)
-        self.assertEqual(transfer_status(squad(captain_id=31, vice_captain_id=21), snap).used, 0)
-        self.assertEqual(transfer_status(None, None).mode, "initial")
+        policy = TransferPolicy(3)
+        self.assertEqual(transfer_status(swap(swap(squad(), 14, 15), 15, 14), snap, policy).used, 0)
+        self.assertEqual(transfer_status(squad(captain_id=31, vice_captain_id=21), snap, policy).used, 0)
+        self.assertEqual(transfer_status(None, None, policy).mode, "initial")
 
 
 class OwnershipTest(LockTestCase):

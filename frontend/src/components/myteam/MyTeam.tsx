@@ -195,13 +195,16 @@ export default function MyTeam() {
   const data = state.status === "ready" ? state.data : null;
   const playersById = useMemo(() => new Map((data?.players ?? []).map((p) => [p.id, p])), [data]);
   const clubs = useMemo(() => new Map((data?.teams ?? []).map((t) => [t.id, t])), [data]);
-  // The transfer allowance is the server's approved rule (three per matchday), not a value read from the feed.
+  // The transfer allowance is the server's (Sport5's per-matchday value, or unlimited in a verified stage
+  // transition); the client never assumes its own.
+  const stageTransition = serverTransfers?.mode === "stage_transition";
   const allowance = serverTransfers?.free_per_matchday ?? null;
   const rules = useMemo(() => {
     if (!data) return null;
     const base = rulesFromSeason(data.season);
+    if (stageTransition) return { ...base, transfersPerMatchday: null };
     return allowance === null ? base : { ...base, transfersPerMatchday: allowance };
-  }, [data, allowance]);
+  }, [data, allowance, stageTransition]);
   const teamName = useCallback((id: number | null) => (id === null ? "—" : clubs.get(id)?.name ?? "—"), [clubs]);
   const shownRound = data ? pointsMatchday(data.season, data.fixtures) : null;
   const pointsFor = useCallback(
@@ -384,7 +387,13 @@ export default function MyTeam() {
                   value: `${transfers.count}${transfers.allowed !== null ? `/${transfers.allowed}` : ""}`,
                   hint: transfers.exceeded
                     ? "חריגה מהמותר למחזור"
-                    : serverTransfers?.baseline?.round_index
+                    : stageTransition
+                      ? "מעבר שלב: העברות ללא הגבלה"
+                      : serverTransfers?.rules_unavailable
+                        ? "לא ניתן לאמת כרגע את מכסת ההעברות"
+                        : serverTransfers?.stage_verified === false
+                          ? "כללי המעבר לשלב הבא טרם אומתו מול ספורט 5"
+                        : serverTransfers?.baseline?.round_index
                       ? `מול הקבוצה שננעלה במחזור ${serverTransfers.baseline.round_index}`
                       : "מול הקבוצה שננעלה במחזור הקודם",
                 }
@@ -456,7 +465,7 @@ export default function MyTeam() {
               {mode === "member"
                 ? transfers.mode === "transfers"
                   ? "השינויים נשמרים בשרת רק בלחיצה על „שמירה”. ההעברות נספרות מול הקבוצה שננעלה במחזור הקודם; החזרת שחקן ממנה מחזירה את ההעברה."
-                  : "השינויים נשמרים בשרת רק בלחיצה על „שמירה”. עד הנעילה הראשונה של הקבוצה אין הגבלת העברות; ממנה ואילך יש 3 העברות לכל מחזור."
+                  : `השינויים נשמרים בשרת רק בלחיצה על „שמירה”. עד הנעילה הראשונה של הקבוצה אין הגבלת העברות${allowance !== null ? `; ממנה ואילך יש ${allowance} העברות לכל מחזור` : ""}.`
                 : "הטיוטה נשמרת בלשונית זו בלבד עד שתתחברו."}
             </span>
           </p>

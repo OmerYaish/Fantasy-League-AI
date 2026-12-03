@@ -4,7 +4,7 @@ import { useEffect, useState } from "react";
 
 import Icon from "@/components/ui/Icon";
 import { formatDateTime, formatDurationHe } from "@/lib/time";
-import type { MatchdaySchedule, TransferWindowState } from "@/lib/transferWindow";
+import { lockLeadMinutes, REOPEN_LOCAL_TIME, type MatchdaySchedule, type TransferWindowState } from "@/lib/transferWindow";
 
 /** Current time, refreshed every 30 s. null until mounted, so server and client render the same markup. */
 export function useNow(intervalMs = 30_000): number | null {
@@ -20,6 +20,12 @@ export function useNow(intervalMs = 30_000): number | null {
 
 function roundLabel(s: MatchdaySchedule | null) {
   return s?.index ? `מחזור ${s.index}` : "המחזור הבא";
+}
+
+/** "(30 דקות לפני שריקת הפתיחה הראשונה)", from the server's own lock and kickoff times. */
+function leadNote(s: MatchdaySchedule | null) {
+  const lead = lockLeadMinutes(s);
+  return lead === null ? "" : ` (${lead} דקות לפני שריקת הפתיחה הראשונה)`;
 }
 
 type Tone = "open" | "closed" | "unknown";
@@ -44,7 +50,7 @@ function describe(state: TransferWindowState, now: number): Info {
         targetMs: state.closesAtMs,
         timeLabel: null,
         timeMs: null,
-        detail: `נעילה ל${roundLabel(state.matchday)}: ${formatDateTime(state.closesAtMs)} (שעה לפני שריקת הפתיחה הראשונה)`,
+        detail: `נעילה ל${roundLabel(state.matchday)}: ${formatDateTime(state.closesAtMs)}${leadNote(state.matchday)}`,
       };
     case "closed":
       return state.opensAtMs !== null
@@ -54,7 +60,7 @@ function describe(state: TransferWindowState, now: number): Info {
             targetMs: state.opensAtMs,
             timeLabel: null,
             timeMs: null,
-            detail: `נפתח ב${formatDateTime(state.opensAtMs)} (08:00 ביום שאחרי המשחק האחרון של ${roundLabel(state.lockedMatchday)})`,
+            detail: `נפתח ב${formatDateTime(state.opensAtMs)} (${REOPEN_LOCAL_TIME} ביום שאחרי המשחק האחרון של ${roundLabel(state.lockedMatchday)})`,
           }
         : {
             tone: "closed",
@@ -116,7 +122,7 @@ export default function TransferCountdown({ state, now }: { state: TransferWindo
       <div className="space-y-1.5 pb-3 text-sm text-ink-300">
         {info.detail && <p>{info.detail}</p>}
         <p className="text-xs text-ink-400">
-          מועדי הנעילה והפתיחה נקבעים ונאכפים בשרת לפי מועדי המשחקים ושעון ישראל: נעילה שעה לפני שריקת הפתיחה הראשונה של המחזור, ופתיחה מחדש ב־08:00 ביום שאחרי שהמשחק האחרון הסתיים סופית.
+          מועדי הנעילה והפתיחה נקבעים ונאכפים בשרת לפי מועדי המשחקים ושעון ישראל: נעילה במועד הסגירה של ספורט 5 לפני שריקת הפתיחה הראשונה של המחזור, ופתיחה מחדש ב־{REOPEN_LOCAL_TIME} ביום שאחרי שהמשחק האחרון הסתיים סופית.
         </p>
       </div>
     </details>

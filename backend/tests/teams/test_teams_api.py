@@ -19,7 +19,7 @@ from tests.teams.data import MD2, fixture, scheduled_fixtures, seed, squad
 
 APP = "http://localhost:3000"
 IL = ZoneInfo("Asia/Jerusalem")
-OPEN = datetime(2026, 3, 1, 12, 0, tzinfo=IL)  # before matchday 1 locks (10 March 18:45)
+OPEN = datetime(2026, 3, 1, 12, 0, tzinfo=IL)  # before matchday 1 locks (10 March 19:15)
 SAME_ORIGIN = {"Origin": APP}
 
 
@@ -247,7 +247,7 @@ class TeamsApiTest(unittest.TestCase):
     # --- lock enforcement -----------------------------------------------------------------------------
     def test_locked_squads_stay_readable_but_cannot_be_saved(self):
         self.create()
-        self.now = datetime(2026, 3, 10, 18, 45, tzinfo=IL)  # matchday 1 lock
+        self.now = datetime(2026, 3, 10, 19, 15, tzinfo=IL)  # matchday 1 lock
         res = self.put(self.alice, {"squad": squad(captain_id=31), "expected_version": 1})
         self.assertEqual(res.status_code, 423)
         detail = res.json()["detail"]
@@ -277,8 +277,8 @@ class TeamsApiTest(unittest.TestCase):
 
     def test_public_transfer_window(self):
         body = self.guest.get("/api/transfer-window").json()
-        self.assertEqual((body["window"]["state"], body["window"]["closes_at"]), ("open", "2026-03-10T18:45:00+02:00"))
-        self.now = datetime(2026, 3, 10, 18, 45, tzinfo=IL)
+        self.assertEqual((body["window"]["state"], body["window"]["closes_at"]), ("open", "2026-03-10T19:15:00+02:00"))
+        self.now = datetime(2026, 3, 10, 19, 15, tzinfo=IL)
         self.assertFalse(self.guest.get("/api/transfer-window").json()["window"]["editable"])
 
     # --- server errors and privacy --------------------------------------------------------------------

@@ -1,7 +1,10 @@
 """When a saved squad may be changed: the server's authoritative squad lock and reopening times.
 
-Approved rules (all times Asia/Jerusalem, the zone Sport5 kickoffs and end times are given in):
-1. A matchday locks exactly 60 minutes before its earliest scheduled kickoff.
+Rules (all times Asia/Jerusalem, the zone Sport5 kickoffs and end times are given in). They follow Sport5's
+Fantasy Champions League, with one approved exception (rule 3's 08:00; Sport5 reopens at 11:00):
+1. A matchday locks exactly 30 minutes before its earliest scheduled kickoff (Sport5's transfer deadline).
+   Where Sport5 states the deadline of its current round (`exchangeEndDate`), it must equal this time;
+   otherwise the schedule is treated as unverifiable and editing fails closed.
 2. It stays locked throughout the matchday.
 3. Editing reopens at 08:00 on the calendar day after the last match of the matchday actually finished,
    taken from Sport5's confirmed end time (`ended_at`), never from the original schedule.
@@ -17,12 +20,12 @@ from __future__ import annotations
 from collections import defaultdict
 from dataclasses import dataclass
 from datetime import datetime, time, timedelta
-from typing import Iterable, Literal
+from typing import Any, Iterable, Literal
 
 from app.models.fantasy import Fixture, Round
 from app.services.deadlines import SPORT5_TZ_NAME, DeadlineUnverifiable, from_sport5, sport5_zone
 
-LOCK_BEFORE_FIRST_KICKOFF = timedelta(minutes=60)
+LOCK_BEFORE_FIRST_KICKOFF = timedelta(minutes=30)  # Sport5: transfers close half an hour before the matchday
 REOPEN_LOCAL_TIME = time(8, 0)
 FINISHED_STATUS = 6  # Sport5 gameStatus of a final result
 
@@ -112,9 +115,23 @@ def matchday_times(round_: Round, fixtures: list[Fixture], now: datetime) -> Mat
                          reopening_time(completed_at) if completed_at is not None else None)
 
 
-def matchday_schedule(rounds: Iterable[Round], fixtures: Iterable[Fixture], now: datetime) -> tuple[list[MatchdayTimes], int]:
+@dataclass(frozen=True)
+class FeedDeadline:
+    """Sport5's stated transfer deadline (`exchangeEndDate`, naive Israel time) for its current round."""
+    round_id: int | None
+    deadline: datetime | None
+
+    @staticmethod
+    def of_season(season: Any) -> FeedDeadline:
+        """The stored season's `current_round_id` and `transfer_window_end` (Sport5's exchangeEndDate)."""
+        return FeedDeadline(season.current_round_id, season.transfer_window_end)
+
+
+def matchday_schedule(rounds: Iterable[Round], fixtures: Iterable[Fixture], now: datetime,
+                      feed: FeedDeadline | None = None) -> tuple[list[MatchdayTimes], int]:
     """Every scheduled matchday ordered by lock time, and the number of rounds without fixtures yet.
-    Raises DeadlineUnverifiable on missing or inconsistent data (callers fail closed)."""
+    Raises DeadlineUnverifiable on missing or inconsistent data, including a Sport5 deadline that differs
+    from the lock computed from the fixtures (callers fail closed)."""
     if now.tzinfo is None:
         raise ValueError("now must be timezone-aware")
     rounds = list(rounds)
@@ -125,12 +142,20 @@ def matchday_schedule(rounds: Iterable[Round], fixtures: Iterable[Fixture], now:
         raise DeadlineUnverifiable("fixtures of an unknown round")
     matchdays = sorted((matchday_times(r, by_round[r.id], now) for r in rounds if by_round.get(r.id)),
                        key=lambda m: m.locks_at)
+    if feed is not None and feed.deadline is not None:
+        stated = from_sport5(feed.deadline)
+        current = next((m for m in matchdays if m.round_id == feed.round_id), None)
+        if current is None:
+            raise DeadlineUnverifiable(f"Sport5 states a deadline for round {feed.round_id}, which has no fixtures")
+        if stated != current.locks_at:
+            raise DeadlineUnverifiable(f"Sport5 deadline {stated} differs from the computed lock {current.locks_at}")
     return matchdays, sum(1 for r in rounds if not by_round.get(r.id))
 
 
-def squad_window(rounds: Iterable[Round], fixtures: Iterable[Fixture], now: datetime) -> SquadWindow:
+def squad_window(rounds: Iterable[Round], fixtures: Iterable[Fixture], now: datetime,
+                 feed: FeedDeadline | None = None) -> SquadWindow:
     try:
-        matchdays, unscheduled = matchday_schedule(rounds, fixtures, now)
+        matchdays, unscheduled = matchday_schedule(rounds, fixtures, now, feed)
     except DeadlineUnverifiable as exc:
         return unavailable(str(exc))
     if not matchdays:

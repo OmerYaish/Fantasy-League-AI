@@ -54,7 +54,7 @@ export function hydrate(team: SavedTeamDto | null, players: Map<number, Player>,
 
 /** The server's transfer baseline as a squad: null in initial creation or when the server sent none. */
 export function baselineOf(transfers: TransfersDto | null | undefined): Squad | null {
-  return transfers?.mode === "transfers" && transfers.baseline ? fromDto(transfers.baseline.squad) : null;
+  return transfers && transfers.mode !== "initial" && transfers.baseline ? fromDto(transfers.baseline.squad) : null;
 }
 
 /** After the server confirmed a save: its canonical squad becomes both saved and working. The baseline is

@@ -42,7 +42,7 @@ function team(squad: SquadDto, version = 4): SavedTeamDto {
 function transfers(overrides: Partial<TransfersDto> = {}): TransfersDto {
   return {
     mode: "transfers", free_per_matchday: 3, limit: 3, used: 2, remaining: 1, players_in: [15, 26], players_out: [14, 24],
-    baseline: { round_id: 290, round_index: 6, locked_at: "2026-12-08T18:45:00+02:00", squad: locked }, ...overrides,
+    baseline: { round_id: 290, round_index: 6, locked_at: "2026-12-08T19:15:00+02:00", squad: locked }, ...overrides,
   };
 }
 const INITIAL: TransfersDto = { mode: "initial", free_per_matchday: 3, limit: null, used: 0, remaining: null, players_in: [], players_out: [], baseline: null };
@@ -69,6 +69,14 @@ describe("server transfer baseline", () => {
       expect(saveBlockers(sync.draft, pool, RULES).some((m) => m.includes("העברות"))).toBe(false);
     }
     expect(baselineOf({ ...transfers(), mode: "initial" })).toBeNull();
+  });
+
+  it("a verified stage transition keeps the locked baseline but lifts the allowance", () => {
+    const stage = transfers({ mode: "stage_transition", limit: null, remaining: null });
+    const sync = hydrate(team(twoTransfers), pool, stage);
+    expect(sync.draft.baseline).not.toBeNull();
+    const summary = transferSummary(sync.draft, { ...RULES, transfersPerMatchday: null });
+    expect(summary).toMatchObject({ mode: "transfers", count: 2, allowed: null, exceeded: false });
   });
 
   it("restoring a locked player gives the transfer back; captaincy and bench moves are free", () => {

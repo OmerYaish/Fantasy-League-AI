@@ -21,15 +21,15 @@ def finished_md1(last_end: datetime | None, **override):
 
 
 class LockTest(unittest.TestCase):
-    def test_open_before_the_first_lock_closes_60_minutes_before_first_kickoff(self):
+    def test_open_before_the_first_lock_closes_30_minutes_before_first_kickoff(self):
         w = squad_window(rounds(), scheduled_fixtures(), at(2026, 3, 1, 12, 0))
         self.assertEqual((w.state, w.reason, w.editable), ("open", "open", True))
-        self.assertEqual(w.closes_at, at(2026, 3, 10, 18, 45))
+        self.assertEqual(w.closes_at, at(2026, 3, 10, 19, 15))
         self.assertEqual(w.next_matchday.round_id, MD1)
 
     def test_lock_is_exact(self):
-        self.assertTrue(squad_window(rounds(), scheduled_fixtures(), at(2026, 3, 10, 18, 44, 59)).editable)
-        w = squad_window(rounds(), scheduled_fixtures(), at(2026, 3, 10, 18, 45))
+        self.assertTrue(squad_window(rounds(), scheduled_fixtures(), at(2026, 3, 10, 19, 14, 59)).editable)
+        w = squad_window(rounds(), scheduled_fixtures(), at(2026, 3, 10, 19, 15))
         self.assertEqual((w.state, w.reason), ("locked", "matchday_in_progress"))
         self.assertIsNone(w.opens_at)
 
@@ -38,7 +38,7 @@ class LockTest(unittest.TestCase):
             self.assertEqual(squad_window(rounds(), scheduled_fixtures(), t).reason, "matchday_in_progress")
 
     def test_utc_server_time_is_compared_as_an_instant(self):
-        lock_utc = at(2026, 3, 10, 18, 45).astimezone(UTC)  # 16:45 UTC
+        lock_utc = at(2026, 3, 10, 19, 15).astimezone(UTC)  # 17:15 UTC
         self.assertTrue(squad_window(rounds(), scheduled_fixtures(), lock_utc - timedelta(seconds=1)).editable)
         self.assertFalse(squad_window(rounds(), scheduled_fixtures(), lock_utc).editable)
 
@@ -54,7 +54,7 @@ class ReopenTest(unittest.TestCase):
         self.assertEqual((w.state, w.reason), ("locked", "awaiting_reopen"))
         self.assertEqual(w.opens_at, at(2026, 3, 12, 8, 0))
         w = squad_window(rounds(), fx, at(2026, 3, 12, 8, 0))
-        self.assertEqual((w.state, w.closes_at), ("open", at(2026, 4, 7, 18, 45)))
+        self.assertEqual((w.state, w.closes_at), ("open", at(2026, 4, 7, 19, 15)))
         self.assertEqual((w.locked_matchday.round_id, w.next_matchday.round_id), (MD1, MD2))
 
     def test_a_match_ending_after_midnight_moves_the_reopening(self):
@@ -92,7 +92,7 @@ class ReopenTest(unittest.TestCase):
     def test_reopening_never_overrides_the_next_lock(self):
         # The next matchday locks (07:30) before the would-be reopening (08:00): no opening is promised.
         fx = finished_md1(datetime(2026, 3, 11, 23, 55))
-        fx = [f for f in fx if f.round_id == MD1] + [fixture(7200, MD2, datetime(2026, 3, 12, 8, 30))]
+        fx = [f for f in fx if f.round_id == MD1] + [fixture(7200, MD2, datetime(2026, 3, 12, 8, 0))]
         w = squad_window(rounds(), fx, at(2026, 3, 12, 7, 0))
         self.assertEqual((w.state, w.opens_at), ("locked", None))
         self.assertEqual(squad_window(rounds(), fx, at(2026, 3, 12, 7, 30)).reason, "matchday_in_progress")
@@ -141,5 +141,5 @@ class FailClosedTest(unittest.TestCase):
     def test_serialized_window(self):
         d = squad_window(rounds(), scheduled_fixtures(), at(2026, 3, 1, 12, 0)).as_dict()
         self.assertEqual((d["state"], d["editable"], d["time_zone"]), ("open", True, "Asia/Jerusalem"))
-        self.assertEqual(d["closes_at"], "2026-03-10T18:45:00+02:00")
-        self.assertEqual(d["next_matchday"]["locks_at"], "2026-03-10T18:45:00+02:00")
+        self.assertEqual(d["closes_at"], "2026-03-10T19:15:00+02:00")
+        self.assertEqual(d["next_matchday"]["locks_at"], "2026-03-10T19:15:00+02:00")

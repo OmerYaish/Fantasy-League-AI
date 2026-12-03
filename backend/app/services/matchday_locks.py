@@ -2,7 +2,7 @@
 
 The lock job (`python -m app.cli lock-squads`) is idempotent and independent of any browser session:
 
-1. For every matchday whose lock time (60 minutes before the first kickoff) has passed by at least
+1. For every matchday whose lock time (30 minutes before the first kickoff, Sport5's deadline) has passed by at least
    LOCK_JOB_GRACE, and which is TRACKED (see below), it records a `matchday_locks` entry ("pending").
 2. For each saved team of the season it decides eligibility from the database commit time: a squad whose
    last write reached MongoDB at or after the lock (and a team created after it) does not take part.
@@ -29,7 +29,7 @@ from app.repositories.squad_locks import LockStore, RoundLock
 from app.repositories.teams import TeamRecord, TeamStore
 from app.services.squad_rules import SquadIn
 from app.services.squad_window import MatchdayTimes, SquadWindow, unavailable
-from app.services.transfers import FREE_TRANSFERS_PER_MATCHDAY, players_in, squad_player_ids
+from app.services.transfers import players_in, squad_player_ids
 
 log = logging.getLogger(__name__)
 
@@ -149,8 +149,6 @@ async def _capture(doc: dict[str, Any], m: MatchdayTimes, season_id: int, teams:
             continue
         baseline = await locks.latest_snapshot(user_id, season_id, before=m.locks_at)
         used = None if baseline is None else len(players_in(squad_player_ids(squad), squad_player_ids(baseline.squad)))
-        if used is not None and used > FREE_TRANSFERS_PER_MATCHDAY:
-            log.warning("Locked squad in season %s round %s exceeds the transfer limit", season_id, m.round_id)
         created = await locks.insert_snapshot({
             "user_id": user_id, "season_id": season_id, "round_id": m.round_id, "round_index": m.index,
             "squad": squad, "team_version": team.version, "locked_at": m.locks_at,
