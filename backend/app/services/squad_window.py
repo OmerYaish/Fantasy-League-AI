@@ -9,8 +9,8 @@ Approved rules (all times Asia/Jerusalem, the zone Sport5 kickoffs and end times
    before reopening: a late, postponed or uncertain match keeps the squad locked.
 5. Reopening never overrides the next matchday's lock: editing is only open strictly before it.
 
-Anything missing or inconsistent fails closed (state "unavailable"). This module decides editability only;
-locked squad snapshots and transfer baselines are not created here.
+Anything missing or inconsistent fails closed (state "unavailable"). This module decides editability from
+the schedule only; matchday snapshots and their effect on saving live in services/matchday_locks.py.
 """
 from __future__ import annotations
 
@@ -112,7 +112,9 @@ def matchday_times(round_: Round, fixtures: list[Fixture], now: datetime) -> Mat
                          reopening_time(completed_at) if completed_at is not None else None)
 
 
-def squad_window(rounds: Iterable[Round], fixtures: Iterable[Fixture], now: datetime) -> SquadWindow:
+def matchday_schedule(rounds: Iterable[Round], fixtures: Iterable[Fixture], now: datetime) -> tuple[list[MatchdayTimes], int]:
+    """Every scheduled matchday ordered by lock time, and the number of rounds without fixtures yet.
+    Raises DeadlineUnverifiable on missing or inconsistent data (callers fail closed)."""
     if now.tzinfo is None:
         raise ValueError("now must be timezone-aware")
     rounds = list(rounds)
@@ -120,13 +122,17 @@ def squad_window(rounds: Iterable[Round], fixtures: Iterable[Fixture], now: date
     for f in fixtures:
         by_round[f.round_id].append(f)
     if set(by_round) - {r.id for r in rounds}:
-        return unavailable("fixtures of an unknown round")
+        raise DeadlineUnverifiable("fixtures of an unknown round")
+    matchdays = sorted((matchday_times(r, by_round[r.id], now) for r in rounds if by_round.get(r.id)),
+                       key=lambda m: m.locks_at)
+    return matchdays, sum(1 for r in rounds if not by_round.get(r.id))
+
+
+def squad_window(rounds: Iterable[Round], fixtures: Iterable[Fixture], now: datetime) -> SquadWindow:
     try:
-        matchdays = sorted((matchday_times(r, by_round[r.id], now) for r in rounds if by_round.get(r.id)),
-                           key=lambda m: m.locks_at)
+        matchdays, unscheduled = matchday_schedule(rounds, fixtures, now)
     except DeadlineUnverifiable as exc:
         return unavailable(str(exc))
-    unscheduled = sum(1 for r in rounds if not by_round.get(r.id))
     if not matchdays:
         return unavailable("no scheduled matchday")
 

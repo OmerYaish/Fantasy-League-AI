@@ -1,8 +1,10 @@
 """The signed-in user's saved squad, and the public squad-editing window.
 
 GET  /api/transfer-window  public: whether squads can be changed now (server time, approved lock rules)
-GET  /api/me/team          the user's saved squad for the current season, or `team: null`
-PUT  /api/me/team          create or update it: same-origin, server-validated, version-checked, lock-enforced
+GET  /api/me/team          the user's saved squad for the current season (or `team: null`) and its transfer status
+PUT  /api/me/team          create or update it: same-origin, server-validated, version-checked, lock-enforced,
+                           transfer-limited against the user's last locked squad
+GET  /api/me/locks         read-only: the user's own locked matchday squads this season
 
 The owner is always the session's user; no endpoint takes a user id. Errors carry
 {"detail": {"code", "message"}} with a Hebrew message for the user.
@@ -19,10 +21,14 @@ from app.api.auth import NO_STORE, CurrentUser, Now, SameOrigin
 from app.core.database import DatabaseNotConfiguredError
 from app.models.fantasy import Season
 from app.repositories.fantasy import FantasyRepository
-from app.repositories.teams import TeamRecord, TeamStore, TeamVersionConflict
+from app.repositories.squad_locks import LockStore
+from app.repositories.teams import TeamRecord, TeamStore, TeamVersionConflict, TeamWriteRefused
+from app.services.deadlines import DeadlineUnverifiable
 from app.services.fantasy_queries import DataNotSyncedError
+from app.services.matchday_locks import gate_window, moved_after_lock, overdue_rounds
 from app.services.squad_rules import SquadIn, SquadRules, validate_squad
-from app.services.squad_window import SquadWindow, squad_window
+from app.services.squad_window import SquadWindow, matchday_schedule, squad_window
+from app.services.transfers import limit_message, transfer_status
 
 router = APIRouter(tags=["teams"])
 
@@ -55,8 +61,20 @@ async def get_team_store(request: Request) -> TeamStore:
     return store
 
 
+async def get_lock_store(request: Request) -> LockStore:
+    db = getattr(request.app.state, "db", None)
+    if db is None:
+        raise DatabaseNotConfiguredError("MONGODB_URI is not set")
+    store = LockStore(db)
+    if not getattr(request.app.state, "lock_indexes_ready", False):
+        await store.ensure_indexes()  # idempotent; unique (user_id, season_id, round_id) snapshots
+        request.app.state.lock_indexes_ready = True
+    return store
+
+
 Repo = Annotated[FantasyRepository, Depends(get_repo)]
 Teams = Annotated[TeamStore, Depends(get_team_store)]
+Locks = Annotated[LockStore, Depends(get_lock_store)]
 
 
 # --- helpers ------------------------------------------------------------------------------------------
@@ -67,8 +85,19 @@ async def current_season(repo: FantasyRepository) -> Season:
     return season
 
 
-async def window_for(repo: FantasyRepository, season: Season, now) -> SquadWindow:
-    return squad_window(season.rounds, await repo.fixtures(season.id), now)
+async def window_for(repo: FantasyRepository, teams: TeamStore, locks: LockStore, season: Season, now) -> SquadWindow:
+    """The schedule's window, kept closed while a tracked matchday lock has not finished capturing squads."""
+    fixtures = await repo.fixtures(season.id)
+    window = squad_window(season.rounds, fixtures, now)
+    if not window.editable:
+        return window
+    try:
+        matchdays, _ = matchday_schedule(season.rounds, fixtures, now)
+    except DeadlineUnverifiable:  # squad_window already failed closed on this; kept for safety
+        return window
+    records = await locks.round_locks(season.id)
+    pending = overdue_rounds(matchdays, await teams.earliest_created_at(season.id), records, now)
+    return gate_window(window, pending, moved_after_lock(matchdays, records, now))
 
 
 def _formation(squad: dict[str, Any]) -> str | None:
@@ -97,15 +126,15 @@ def error(status: int, code: str, message: str, **extra: Any) -> JSONResponse:
 
 # --- routes -------------------------------------------------------------------------------------------
 @router.get("/transfer-window")
-async def transfer_window(repo: Repo, now: Now) -> JSONResponse:
+async def transfer_window(repo: Repo, teams: Teams, locks: Locks, now: Now) -> JSONResponse:
     season = await current_season(repo)
-    window = await window_for(repo, season, now)
+    window = await window_for(repo, teams, locks, season, now)
     return JSONResponse({"season_id": season.id, "server_time": now.isoformat(), "window": window.as_dict()},
                         headers=NO_STORE)
 
 
 @router.get("/me/team")
-async def my_team(user: CurrentUser, repo: Repo, teams: Teams, now: Now) -> JSONResponse:
+async def my_team(user: CurrentUser, repo: Repo, teams: Teams, locks: Locks, now: Now) -> JSONResponse:
     season = await current_season(repo)
     team = await teams.get(user.key, season.id)
     unavailable: list[int] = []
@@ -114,15 +143,25 @@ async def my_team(user: CurrentUser, repo: Repo, teams: Teams, now: Now) -> JSON
         ids = _ids(team.squad)
         pool = await repo.pool_players_by_id(season.id, ids)
         unavailable = sorted(set(ids) - set(pool))
-    window = await window_for(repo, season, now)
-    return JSONResponse({"season_id": season.id, "team": team_body(team, unavailable), "window": window.as_dict()},
-                        headers=NO_STORE)
+    window = await window_for(repo, teams, locks, season, now)
+    baseline = await locks.latest_snapshot(user.key, season.id)
+    transfers = transfer_status(team.squad if team else None, baseline)
+    return JSONResponse({"season_id": season.id, "team": team_body(team, unavailable), "window": window.as_dict(),
+                         "transfers": transfers.as_dict()}, headers=NO_STORE)
+
+
+@router.get("/me/locks")
+async def my_locks(user: CurrentUser, repo: Repo, locks: Locks) -> JSONResponse:
+    season = await current_season(repo)
+    snapshots = await locks.user_snapshots(user.key, season.id)
+    return JSONResponse({"season_id": season.id, "locks": [s.as_dict() for s in snapshots]}, headers=NO_STORE)
 
 
 @router.put("/me/team")
-async def save_my_team(body: TeamSaveIn, user: CurrentUser, _: SameOrigin, repo: Repo, teams: Teams, now: Now) -> JSONResponse:
+async def save_my_team(body: TeamSaveIn, user: CurrentUser, _: SameOrigin, repo: Repo, teams: Teams, locks: Locks,
+                       now: Now) -> JSONResponse:
     season = await current_season(repo)
-    window = await window_for(repo, season, now)
+    window = await window_for(repo, teams, locks, season, now)
     if not window.editable:
         return error(423, "squad_locked" if window.state != "unavailable" else "window_unavailable",
                      window.message, window=window.as_dict())
@@ -133,15 +172,31 @@ async def save_my_team(body: TeamSaveIn, user: CurrentUser, _: SameOrigin, repo:
     if issues:
         return error(422, "invalid_squad", issues[0].message, issues=[i.as_dict() for i in issues])
 
+    # Transfers are counted by the server from player ids against the user's last locked squad; nothing the
+    # client sends about transfers is used.
+    baseline = await locks.latest_snapshot(user.key, season.id)
+    transfers = transfer_status(body.squad.canonical(), baseline)
+    if transfers.exceeded:
+        return error(422, "transfer_limit_exceeded", limit_message(transfers), transfers=transfers.as_dict())
+
     name = (body.name or "").strip() or None
+    # The write itself is conditional on the database clock being before this window's lock and on the team
+    # not being fenced for it, so a save that reaches MongoDB after the deadline is never committed.
+    deadline = window.closes_at
+    window_round = window.next_matchday.round_id if window.next_matchday else None
     try:
         if body.expected_version is None:
-            team = await teams.create(user.key, season.id, body.squad.canonical(), name, now)
+            team = await teams.create(user.key, season.id, body.squad.canonical(), name, now, deadline=deadline)
         else:
-            team = await teams.update(user.key, season.id, body.expected_version, body.squad.canonical(), name, now)
+            team = await teams.update(user.key, season.id, body.expected_version, body.squad.canonical(), name, now,
+                                      deadline=deadline, window_round_id=window_round)
+    except TeamWriteRefused:
+        return error(423, "deadline_passed", "מועד הנעילה של המחזור עבר לפני שהשמירה הושלמה, ולכן הקבוצה לא נשמרה.",
+                     window=window.as_dict())
     except TeamVersionConflict:
         current = await teams.get(user.key, season.id)
         return error(409, "version_conflict",
                      "הקבוצה עודכנה בינתיים בחלון או במכשיר אחר. טענו את הגרסה השמורה העדכנית לפני שמירה נוספת.",
                      current=team_body(current))
-    return JSONResponse({"season_id": season.id, "team": team_body(team), "window": window.as_dict()}, headers=NO_STORE)
+    return JSONResponse({"season_id": season.id, "team": team_body(team), "window": window.as_dict(),
+                         "transfers": transfer_status(team.squad, baseline).as_dict()}, headers=NO_STORE)

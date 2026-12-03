@@ -2,8 +2,10 @@
 
 Documents and filters are round-tripped through BSON, so values behave as they would in MongoDB
 (non-string keys fail, datetimes lose microseconds and tzinfo). Unique indexes are enforced.
-Supported filters: equality, {"$ne": value}, {"$in": [...]}, {"$gt": value} and {"$lt": value}.
-Supported updates: $set and $setOnInsert (also through find_one_and_update with upsert).
+Supported filters: equality, {"$ne": value}, {"$in": [...]}, {"$gt": value}, {"$lt": value},
+{"$exists": bool} and {"$expr": {"$lt": ["$$NOW", value]}} (the database clock, FakeDatabase.clock).
+Supported updates: $set and $setOnInsert (also through find_one_and_update with upsert), and update
+pipelines of $set stages whose values may be "$$NOW" or {"$literal": value}.
 Failures can be injected for every operation (FakeDatabase.failure) or for one collection method
 (FakeDatabase.fail_on["players.bulk_write"] = error).
 """
@@ -11,7 +13,8 @@ from __future__ import annotations
 
 import copy
 from dataclasses import dataclass
-from typing import Any
+from datetime import UTC, datetime
+from typing import Any, Callable
 
 import bson
 from pymongo.errors import DuplicateKeyError, PyMongoError
@@ -21,10 +24,31 @@ def _bson(value: dict[str, Any]) -> dict[str, Any]:
     return bson.decode(bson.encode(value))
 
 
+def _db_now() -> datetime:
+    return datetime.now(UTC).replace(tzinfo=None)
+
+
+_CLOCK: list[Callable[[], datetime]] = [_db_now]  # the database clock of the collection being queried
+
+
+def _expr(condition: dict[str, Any]) -> bool:
+    [(op, (left, right))] = condition.items()
+    if op != "$lt" or left != "$$NOW":
+        raise NotImplementedError(f"fake $expr supports only $lt with $$NOW, not {condition}")
+    return _CLOCK[0]() < right
+
+
 def _matches(doc: dict[str, Any], query: dict[str, Any]) -> bool:
     for field, condition in query.items():
+        if field == "$expr":
+            if not _expr(condition):
+                return False
+            continue
         value = doc.get(field)
-        if isinstance(condition, dict) and "$ne" in condition:
+        if isinstance(condition, dict) and "$exists" in condition:
+            if (field in doc) != bool(condition["$exists"]):
+                return False
+        elif isinstance(condition, dict) and "$ne" in condition:
             if value == condition["$ne"]:
                 return False
         elif isinstance(condition, dict) and "$in" in condition:
@@ -136,7 +160,9 @@ class FakeCollection:
                                   return_document: Any = False) -> dict[str, Any] | None:
         """return_document: pymongo.ReturnDocument.AFTER (True) or BEFORE (False)."""
         self._database.check(self.name, "find_one_and_update")
-        query, update = _bson(query), _bson(update)
+        _CLOCK[0] = self._database.clock
+        query = _bson(query)
+        update = {"$set": self._pipeline(update)} if isinstance(update, list) else _bson(update)
         existing = next((d for d in self.docs if _matches(d, query)), None)
         if existing is not None:
             updated = {**existing, **update.get("$set", {})}
@@ -144,7 +170,7 @@ class FakeCollection:
             return copy.deepcopy(updated if return_document else existing)
         if not upsert:
             return None
-        plain = {k: v for k, v in query.items() if not isinstance(v, dict)}
+        plain = {k: v for k, v in query.items() if not isinstance(v, dict) and not k.startswith("$")}
         new = {"_id": self._next_id, **plain, **update.get("$setOnInsert", {}), **update.get("$set", {})}
         self._replace(None, new)
         self._next_id += 1
@@ -181,6 +207,23 @@ class FakeCollection:
         self._database.check(self.name, "find")
         return _Cursor(copy.deepcopy(_sort([d for d in self.docs if _matches(d, _bson(query))], sort)))
 
+    def _pipeline(self, stages: list[dict[str, Any]]) -> dict[str, Any]:
+        out: dict[str, Any] = {}
+        for stage in stages:
+            [(op, fields)] = stage.items()
+            if op != "$set":
+                raise NotImplementedError(f"fake pipelines support only $set, not {op}")
+            for key, value in fields.items():
+                if value == "$$NOW":
+                    out[key] = self._database.clock()
+                elif isinstance(value, dict) and set(value) == {"$literal"}:
+                    out[key] = value["$literal"]
+                elif isinstance(value, str) and value.startswith("$") or isinstance(value, dict):
+                    raise NotImplementedError(f"fake pipelines do not evaluate {value!r}; wrap literals in $literal")
+                else:
+                    out[key] = value
+        return _bson(out)
+
     def _replace(self, old: dict[str, Any] | None, new: dict[str, Any]) -> None:
         new = _bson(new)
         for index in self.indexes.values():
@@ -200,12 +243,24 @@ class FakeDatabase:
         self._collections: dict[str, FakeCollection] = {}
         self.failure: PyMongoError | None = None  # set to make every operation raise
         self.fail_on: dict[str, PyMongoError] = {}  # "collection.method" -> error
+        self.clock: Callable[[], datetime] = _db_now  # the database server's clock ($$NOW), naive UTC
+        self.before: dict[str, Callable[[], None]] = {}  # "collection.method" -> hook run before the operation
 
     def check(self, collection: str = "", method: str = "") -> None:
+        hook = self.before.pop(f"{collection}.{method}", None)
+        if hook is not None:
+            hook()  # lets a test interleave another operation (a race) right before this one
+        _CLOCK[0] = self.clock
         if self.failure is not None:
             raise self.failure
         if f"{collection}.{method}" in self.fail_on:
             raise self.fail_on[f"{collection}.{method}"]
+
+    async def command(self, name: str) -> dict[str, Any]:
+        self.check("$cmd", name)
+        if name != "hello":
+            raise NotImplementedError(f"fake command {name}")
+        return {"isWritablePrimary": True, "localTime": self.clock()}
 
     def __getitem__(self, name: str) -> FakeCollection:
         return self._collections.setdefault(name, FakeCollection(self, name))

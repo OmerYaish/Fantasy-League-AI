@@ -35,7 +35,9 @@ are not implemented yet.
 - **My Team** (`/`): pitch and bench view, player search and filters, squad validation (budget, club
   limit, formation) and the transfer-window countdown. Signed-in users save their squad to their account
   (one per season, server-validated, lock-enforced); guests can build a draft in the browser tab only.
-  See [Saved squads](#saved-squads).
+  Each matchday lock records an immutable snapshot of every saved squad, and transfers (three per
+  matchday) are counted and capped on the server against the last locked squad.
+  See [Saved squads](#saved-squads) and [Matchday locks and transfers](#matchday-locks-and-transfers).
 - **Matches** (`/matches`): fixtures and results by matchday, with per-match lineups, minutes and points.
 - **Leagues** (`/leagues`): create/join forms (format validation and local preview only) and standings
   layout. No league data exists yet, so the page shows an unavailable state.
@@ -46,7 +48,9 @@ are not implemented yet.
 
 ## Planned (not implemented)
 
-- Locked matchday squad snapshots and transfer baselines, so transfers are counted and capped (Step 17D)
+- An active scheduler for `lock-squads`: the command and Windows scripts exist, but no task is registered
+  (see [Running the lock job](#running-the-lock-job))
+- Matchday scoring of locked squads and user rankings
 - League persistence (creating/joining real leagues, standings, invitations)
 - Squad optimization and integration of the selected prediction model into recommendations
 - Rules still to be decided: captain/vice-captain multiplier, chip effects, extra-transfer penalties,
@@ -563,6 +567,7 @@ vice-captain); prices, clubs and positions stay in the player records. Unsaved d
 | `GET /api/transfer-window` | Public: whether squads can be changed now, with the server's lock and reopening times. |
 | `GET /api/me/team` | The user's saved squad and its `version`, or `team: null`. A saved squad is returned as saved, even if prices or player data changed since. |
 | `PUT /api/me/team` | Create (`expected_version: null`) or update (`expected_version: n`). Same-origin only. |
+| `GET /api/me/locks` | Read-only: the user's own locked matchday squads this season (no user id is accepted). |
 
 `PUT` answers `422` with Hebrew issues when the squad breaks a rule (validated against the stored player
 data: 15 distinct pool players, 11 starters in 1 GK / 3–5 DEF / 3–5 MID / 1–3 FWD, one substitute per
@@ -577,8 +582,80 @@ squad is locked. The rules are shared with the frontend through `shared/squad-va
   matchday's lock;
 - missing or inconsistent fixture data fails closed (`423`, Hebrew message).
 
-Not yet: locked matchday snapshots and transfer baselines (Step 17D). Until then transfers between two
-locks are not counted against a previous matchday on the server.
+## Matchday locks and transfers
+
+**Deadlines** (approved rules, Asia/Jerusalem, enforced by the server): a matchday locks exactly 60 minutes
+before its earliest kickoff and stays locked throughout; editing reopens at 08:00 on the day after its last
+match actually finished, once every result is final, and never past the next matchday's lock. Missing,
+postponed or inconsistent fixture data keeps editing closed.
+
+**Snapshots.** At each lock, `squad_locks` receives one immutable document per participating user (unique
+index on `user_id, season_id, round_id`): the squad exactly as last committed before the lock (players,
+lines, bench slots, captain and vice-captain), with `team_version`, `locked_at`, `baseline_round_id` and
+`transfers_used` (null for a user's first locked squad). Snapshots are inserted once and never updated or
+deleted. A user with no saved squad at a lock simply has no snapshot for that matchday. `matchday_locks`
+records each round's job (`pending`, then `complete`). Only matchdays that lock after the season's first
+saved team was created are tracked, so earlier matchdays are never back-filled from today's squads.
+
+**Transfers** (`app/services/transfers.py`). The baseline is the user's most recent snapshot. A transfer is
+a player in the saved squad who is absent from it, so restoring a player costs nothing and starter/bench
+moves and captaincy changes are free; repeated saves never move the baseline. Three per matchday; a fourth
+is refused (`422 transfer_limit_exceeded`, Hebrew message; no point deductions, no rollover). Without any
+snapshot a user is in initial creation (unlimited changes until their first lock). A user who misses a
+matchday keeps their last genuine snapshot as the baseline. `GET /api/me/team` returns the server's
+`transfers` (mode, used, remaining, baseline); clients never send transfer counts.
+
+**Race safety.**
+- Every save is one conditional MongoDB write that applies only while the database clock (`$$NOW`) is
+  before the lock it was admitted for, and stamps `committed_at` from that clock. A save reaching the
+  database after the lock is refused (`423 deadline_passed`).
+- A first save reserves a hidden placeholder (`version: 0`, no squad) and then activates it in one such
+  conditional write. Placeholders are never returned to users, counted as teams or snapshotted; a refused
+  first save leaves only the placeholder, which a later first save activates. No compensating delete.
+- The job captures a matchday only once both its own clock and MongoDB's clock are two minutes past the
+  lock, so no save for that window can still commit. It fences each team (compare-and-set on its version)
+  before inserting the snapshot, keeps the lock time recorded on its first attempt, and resumes safely
+  after a crash. Until a tracked lock is `complete`, saving stays closed (`lock_pending`); if the schedule
+  later contradicts a recorded lock, saving fails closed.
+
+### Running the lock job
+
+From `backend/` (independent of the frontend, the API server and any signed-in user):
+
+```bash
+python -m app.cli lock-squads            # capture every due matchday; idempotent, safe to repeat
+python -m app.cli lock-squads --dry-run  # report what would be captured; writes nothing
+python -m app.cli lock-squads --check    # exit 1 if a lock is overdue/incomplete or the schedule is unverifiable
+```
+
+Output names matchdays and counts only (no users, no connection details). Exit code 0 means success.
+
+**Scheduling is not active.** The job must run every few minutes after each deadline; nothing runs it yet.
+For local Windows use, two scripts are provided:
+
+- `scripts/run_lock_squads.ps1`: one pass, using `backend/.venv` and `backend/.env`. Retries the job
+  (3 attempts, 30 s apart), then runs `--check`; exits non-zero on failure or an overdue lock. Appends to
+  `backend/logs/lock-squads.log` (git-ignored). `-DryRun` makes it read-only.
+- `scripts/register_lock_task.ps1`: registers the Task Scheduler task `FantasyLeague-LockSquads` (every 5
+  minutes, indefinitely; runs whether or not you are signed in to Windows, no stored password; missed runs
+  start when the computer is available; never two at once; 3 restarts). The task contains only the script
+  path, no secrets.
+
+```powershell
+# elevated PowerShell, from backend/
+.\scripts\register_lock_task.ps1               # activate (add -WakeToRun to wake a sleeping computer)
+Get-ScheduledTaskInfo -TaskName FantasyLeague-LockSquads   # LastTaskResult 0 = healthy
+.\scripts\register_lock_task.ps1 -Unregister   # disable
+```
+
+**Computer asleep or off.** No run happens until the computer is back (or `-WakeToRun` wakes it, if wake
+timers are allowed). Squads are not lost or altered meanwhile: saves are refused after the deadline, and
+after the matchday editing stays closed (`lock_pending`) until the job completes, which happens on the
+first run after the computer returns. The cost is a later reopening, not wrong data.
+
+**Public deployment** needs an always-on hosted scheduler (a cron job or scheduled container next to the
+API) running `lock-squads` every few minutes, with `--check` wired to an alert, so locks never depend on a
+personal computer being awake.
 
 ## Documentation Map
 

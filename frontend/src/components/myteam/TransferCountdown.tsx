@@ -73,6 +73,8 @@ function describe(state: TransferWindowState, now: number): Info {
         timeMs: null,
         detail: `${state.message} העריכה תיפתח ב־08:00 ביום שאחרי שכל משחקי המחזור יסתיימו סופית.`,
       };
+    case "pending":
+      return { tone: "unknown", line: "הקבוצות של המחזור הקודם נרשמות · העריכה תיפתח בקרוב", targetMs: null, timeLabel: null, timeMs: null, detail: state.message };
     case "season_over":
       return { tone: "closed", line: "העונה הסתיימה · אין מחזורים נוספים", targetMs: null, timeLabel: null, timeMs: null, detail: null };
     case "unavailable":

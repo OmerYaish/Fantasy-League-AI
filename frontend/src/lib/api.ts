@@ -48,10 +48,31 @@ export interface SavedTeamDto {
   unavailable_player_ids: number[];
 }
 
+/** The user's last locked squad (the transfer baseline), as the server reports it. */
+export interface TransferBaselineDto {
+  round_id: number;
+  round_index: number | null;
+  locked_at: string;
+  squad: SquadDto;
+}
+
+/** Server-counted transfers of the saved squad against the last locked squad. */
+export interface TransfersDto {
+  mode: "initial" | "transfers"; // initial: no locked squad yet, changes are unlimited until the first lock
+  free_per_matchday: number;
+  limit: number | null;
+  used: number;
+  remaining: number | null;
+  players_in: number[];
+  players_out: number[];
+  baseline: TransferBaselineDto | null;
+}
+
 export interface TeamResponse {
   season_id: number;
   team: SavedTeamDto | null;
   window: SquadWindowDto;
+  transfers: TransfersDto;
 }
 
 export interface WindowResponse {
@@ -73,7 +94,7 @@ export class TeamApiError extends Error {
     readonly kind: TeamErrorKind,
     message: string,
     readonly status: number | null,
-    readonly details: { issues?: SquadIssueDto[]; current?: SavedTeamDto | null; window?: SquadWindowDto } = {},
+    readonly details: { code?: string; issues?: SquadIssueDto[]; current?: SavedTeamDto | null; window?: SquadWindowDto; transfers?: TransfersDto } = {},
   ) {
     super(message);
   }
@@ -112,7 +133,7 @@ async function teamRequest<T>(path: string, init: RequestInit, fetchImpl: Fetch)
   }
   if (res.ok) return (await res.json()) as T;
   const kind = kindFor(res.status);
-  let detail: { message?: unknown; issues?: SquadIssueDto[]; current?: SavedTeamDto | null; window?: SquadWindowDto } = {};
+  let detail: { code?: unknown; message?: unknown; issues?: SquadIssueDto[]; current?: SavedTeamDto | null; window?: SquadWindowDto; transfers?: TransfersDto } = {};
   try {
     const body = (await res.json()) as { detail?: unknown };
     if (body.detail && typeof body.detail === "object" && !Array.isArray(body.detail)) detail = body.detail as typeof detail;
@@ -121,7 +142,8 @@ async function teamRequest<T>(path: string, init: RequestInit, fetchImpl: Fetch)
   }
   // Server messages are shown only for our own structured errors (Hebrew), never raw framework errors.
   const message = typeof detail.message === "string" && detail.message ? detail.message : GENERIC[kind];
-  throw new TeamApiError(kind, message, res.status, { issues: detail.issues, current: detail.current, window: detail.window });
+  const code = typeof detail.code === "string" ? detail.code : undefined;
+  throw new TeamApiError(kind, message, res.status, { code, issues: detail.issues, current: detail.current, window: detail.window, transfers: detail.transfers });
 }
 
 export const teamApi = {

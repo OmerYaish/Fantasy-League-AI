@@ -64,17 +64,63 @@ def scheduled_fixtures(md1_finished: bool = False) -> list[Fixture]:
     return out
 
 
-def seed(db: Any, fixtures: list[Fixture] | None = None, players: dict[int, Player] | None = None) -> None:
+# --- a four-matchday season for lock and transfer tests -----------------------------------------------------
+LEAGUE = [801, 802, 803, 804]
+SPARES = {3: (11, "GK"), 15: (12, "DEF"), 16: (13, "DEF"), 26: (14, "MID"), 27: (15, "MID"), 33: (16, "FWD"), 34: (17, "FWD")}
+
+
+def league_rounds() -> list[Round]:
+    return [Round(id=rid, index=i + 1, stage_id=None, round_type_code=None, title=None, start=None, end=None,
+                  is_current=i == 0) for i, rid in enumerate(LEAGUE)]
+
+
+def league_kickoffs(i: int) -> list[datetime]:
+    day = datetime(2026, 9, 16) + timedelta(days=14 * i)
+    return [day.replace(hour=19, minute=45), day.replace(hour=22, minute=0)]
+
+
+def league_fixtures(postponed: int | None = None) -> list[Fixture]:
+    """Every match is reported final at kickoff + 115 minutes, which only counts once that time has passed
+    (squad_window ignores future end times), so the same fixtures serve any test clock. `postponed`: the
+    matchday index (0-based) whose last match has no final result."""
+    out = []
+    for i, rid in enumerate(LEAGUE):
+        for j, k in enumerate(league_kickoffs(i)):
+            done = not (postponed == i and j == 1)
+            out.append(fixture(8000 + 10 * i + j, rid, k, k + timedelta(minutes=115) if done else None))
+    return out
+
+
+def league_players() -> dict[int, Player]:
+    players = shared_players()
+    players.update({pid: player(pid, team, pos, 4_000_000.0) for pid, (team, pos) in SPARES.items()})
+    return players
+
+
+def swap(sq: dict[str, Any], old: int, new: int) -> dict[str, Any]:
+    """The squad with player `old` replaced by `new` in the same slot (captaincy follows the slot)."""
+    out = copy.deepcopy(sq)
+    for line in out["starters"].values():
+        line[:] = [new if pid == old else pid for pid in line]
+    out["bench"] = {k: new if v == old else v for k, v in out["bench"].items()}
+    for key in ("captain_id", "vice_captain_id"):
+        if out[key] == old:
+            out[key] = new
+    return out
+
+
+def seed(db: Any, fixtures: list[Fixture] | None = None, players: dict[int, Player] | None = None,
+         season_rounds: list[Round] | None = None) -> None:
     rules = {"starting_budget": 120000000.0, "starters": 11, "reserves": 4, "max_players_per_team": 2,
              "substitutions_per_round": 3, "bonus_types": {},
              "positions": [{"position": p, "position_code": c, "name": p, "min_starters": lo, "max_starters": hi,
                             "min_reserves": 1, "max_reserves": 1}
                            for p, c, lo, hi in [("GK", 1, 1, 1), ("DEF", 2, 3, 5), ("MID", 3, 3, 5), ("FWD", 4, 1, 3)]]}
     db["seasons"].docs[:] = [{"_id": 1, "id": SEASON_ID, "league_id": None, "name": "Test", "is_current": True,
-                              "total_rounds": 2, "current_round_id": MD1, "transfer_window_start": None,
+                              "total_rounds": len(season_rounds or rounds()), "current_round_id": (season_rounds or rounds())[0].id, "transfer_window_start": None,
                               "transfer_window_end": None, "next_transfer_window_start": None,
                               "next_transfer_window_end": None, "rules": rules, "synced_at": datetime(2026, 1, 1)}]
-    db["rounds"].docs[:] = [{"_id": r.id, "season_id": SEASON_ID, **r.model_dump()} for r in rounds()]
+    db["rounds"].docs[:] = [{"_id": r.id, "season_id": SEASON_ID, **r.model_dump()} for r in (season_rounds or rounds())]
     db["fixtures"].docs[:] = [{"_id": f.id, "season_id": SEASON_ID, **f.model_dump()}
                               for f in (fixtures if fixtures is not None else scheduled_fixtures())]
     db["players"].docs[:] = [{"_id": p.id, "season_id": SEASON_ID, "in_pool": True, **p.model_dump(exclude={"portrait_url", "season_stats"})}

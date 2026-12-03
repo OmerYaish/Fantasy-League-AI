@@ -46,3 +46,6 @@ backend/data/uefa/player_portraits/*
 *.dump
 *.archive
 dump/
+
+# Local scheduled-job logs (backend/scripts/run_lock_squads.ps1)
+backend/logs/

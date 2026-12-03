@@ -7,7 +7,7 @@ import AddPlayersPanel from "@/components/players/AddPlayersPanel";
 import Icon from "@/components/ui/Icon";
 import Modal from "@/components/ui/Modal";
 import PlayerDetails from "@/components/players/PlayerDetails";
-import { api, teamApi, TeamApiError, type SavedTeamDto } from "@/lib/api";
+import { api, teamApi, TeamApiError, type SavedTeamDto, type TransfersDto } from "@/lib/api";
 import { loginPageHref } from "@/lib/auth";
 import { edit, initialDraft, isDirty, saveBlockers, transferSummary, type DraftState } from "@/lib/draft";
 import { shortName } from "@/lib/format";
@@ -16,6 +16,7 @@ import { addPlayer, moveToBench, moveToStarters, removePlayer, setCaptain, squad
 import { lockReason as windowLockReason, nextRefreshMs, windowState, type SquadWindowDto } from "@/lib/transferWindow";
 import {
   adoptGuestDraft,
+  baselineOf,
   browserSessionStorage,
   clearGuestDraft,
   confirmSave,
@@ -61,14 +62,15 @@ export default function MyTeam() {
   const [state, setState] = useState<LoadState>({ status: "loading" });
   const [attempt, setAttempt] = useState(0);
   const { state: auth, refresh: refreshAuth } = useAuth();
-  // baseline stays null: no locked matchday snapshot exists yet (Step 17D). saved = the last squad the
-  // server confirmed for this user; working = the draft being edited (see lib/teamSync.ts).
+  // baseline = the user's last locked squad from the server (null in initial creation); saved = the last
+  // squad the server confirmed for this user; working = the draft being edited (see lib/teamSync.ts).
   // A guest draft kept in this tab (e.g. from before signing in) is picked up on the first client render.
   const [draft, setDraft] = useState<DraftState>(() => {
     const guest = readGuestDraft(browserSessionStorage());
     return guest ? { ...initialDraft(), working: guest } : initialDraft();
   });
   const [version, setVersion] = useState<number | null>(null); // null: no team saved on the server yet
+  const [serverTransfers, setServerTransfers] = useState<TransfersDto | null>(null); // the server's transfer status
   const [teamLoad, setTeamLoad] = useState<TeamLoad>(null);
   const [teamAttempt, setTeamAttempt] = useState(0);
   const [seenUser, setSeenUser] = useState<string | null | undefined>(undefined);
@@ -90,8 +92,10 @@ export default function MyTeam() {
     setSeenUser(userId);
     if (typeof seenUser === "string" && userId === null) {
       if (!keepDraftOnSignOut) setDraft(initialDraft());
+      else setDraft((d) => ({ ...d, baseline: null })); // a guest has no locked squad
       setKeepDraftOnSignOut(false);
       setVersion(null);
+      setServerTransfers(null);
       setConflict(null);
     }
   }
@@ -148,10 +152,11 @@ export default function MyTeam() {
     const controller = new AbortController();
     teamApi.load(controller.signal).then(
       (res) => {
-        const synced = adoptGuestDraft(hydrate(res.team, new Map(pool.map((p) => [p.id, p]))), readGuestDraft(storage));
+        const synced = adoptGuestDraft(hydrate(res.team, new Map(pool.map((p) => [p.id, p])), res.transfers), readGuestDraft(storage));
         clearGuestDraft(storage);
         setDraft(synced.draft);
         setVersion(synced.version);
+        setServerTransfers(res.transfers ?? null);
         setConflict(null);
         setWindowDto(res.window);
         setTeamLoad({ key: teamKey, status: "ready" });
@@ -190,7 +195,13 @@ export default function MyTeam() {
   const data = state.status === "ready" ? state.data : null;
   const playersById = useMemo(() => new Map((data?.players ?? []).map((p) => [p.id, p])), [data]);
   const clubs = useMemo(() => new Map((data?.teams ?? []).map((t) => [t.id, t])), [data]);
-  const rules = useMemo(() => (data ? rulesFromSeason(data.season) : null), [data]);
+  // The transfer allowance is the server's approved rule (three per matchday), not a value read from the feed.
+  const allowance = serverTransfers?.free_per_matchday ?? null;
+  const rules = useMemo(() => {
+    if (!data) return null;
+    const base = rulesFromSeason(data.season);
+    return allowance === null ? base : { ...base, transfersPerMatchday: allowance };
+  }, [data, allowance]);
   const teamName = useCallback((id: number | null) => (id === null ? "—" : clubs.get(id)?.name ?? "—"), [clubs]);
   const shownRound = data ? pointsMatchday(data.season, data.fixtures) : null;
   const pointsFor = useCallback(
@@ -317,10 +328,11 @@ export default function MyTeam() {
     try {
       const res = await teamApi.save({ squad: toDto(sent), expected_version: version });
       if (!res.team) throw new TeamApiError("server", "אירעה שגיאה בשמירה.", null);
-      const synced = confirmSave(draft, res.team);
+      const synced = confirmSave(draft, res.team, res.transfers);
       // Edits made while the request was in flight stay as unsaved changes on top of the confirmed squad.
       setDraft((d) => ({ ...synced.draft, working: d.working === sent ? synced.draft.working : d.working }));
       setVersion(synced.version);
+      setServerTransfers(res.transfers ?? null);
       setConflict(null);
       setWindowDto(res.window);
       setNotice({ tone: "success", text: "הקבוצה נשמרה בחשבון שלך." });
@@ -333,6 +345,8 @@ export default function MyTeam() {
         setConflict({ current: e.details.current ?? null });
       } else if (e.kind === "locked" && e.details.window) {
         setWindowDto(e.details.window);
+      } else if (e.details.code === "transfer_limit_exceeded" && e.details.transfers) {
+        setDraft((d) => ({ ...d, baseline: baselineOf(e.details.transfers) ?? d.baseline })); // the server's baseline wins
       }
       setNotice({ tone: "error", text: e.kind === "invalid" && e.details.issues?.length ? e.details.issues[0].message : e.message });
     } finally {
@@ -366,10 +380,15 @@ export default function MyTeam() {
           totalPoints={null}
           transfers={
             transfers.mode === "transfers"
-              ? { value: `${transfers.count}${transfers.allowed !== null ? `/${transfers.allowed}` : ""}`, hint: transfers.exceeded ? "חריגה מהמותר למחזור" : "מול הקבוצה של המחזור הקודם" }
-              : version === null
-                ? { value: "יצירה", hint: "בניית קבוצה ראשונית: אינה נספרת כהעברות" }
-                : { value: "—", hint: "טרם נקבע בסיס רשמי לספירת העברות" }
+              ? {
+                  value: `${transfers.count}${transfers.allowed !== null ? `/${transfers.allowed}` : ""}`,
+                  hint: transfers.exceeded
+                    ? "חריגה מהמותר למחזור"
+                    : serverTransfers?.baseline?.round_index
+                      ? `מול הקבוצה שננעלה במחזור ${serverTransfers.baseline.round_index}`
+                      : "מול הקבוצה שננעלה במחזור הקודם",
+                }
+              : { value: "יצירה", hint: "בניית קבוצה ראשונית: ללא הגבלת העברות עד הנעילה הראשונה" }
           }
         />
         <TransferCountdown state={windowView} now={now} />
@@ -435,7 +454,9 @@ export default function MyTeam() {
             <span>
               {squadIds.length === 0 && <>לחצו על „+” במגרש כדי להוסיף שחקן להרכב, או בספסל כדי להוסיף מחליף. </>}
               {mode === "member"
-                ? "השינויים נשמרים בשרת רק בלחיצה על „שמירה”. ספירת ההעברות מול המחזור הקודם תופעל כשקבוצות המחזור יינעלו בשרת."
+                ? transfers.mode === "transfers"
+                  ? "השינויים נשמרים בשרת רק בלחיצה על „שמירה”. ההעברות נספרות מול הקבוצה שננעלה במחזור הקודם; החזרת שחקן ממנה מחזירה את ההעברה."
+                  : "השינויים נשמרים בשרת רק בלחיצה על „שמירה”. עד הנעילה הראשונה של הקבוצה אין הגבלת העברות; ממנה ואילך יש 3 העברות לכל מחזור."
                 : "הטיוטה נשמרת בלשונית זו בלבד עד שתתחברו."}
             </span>
           </p>

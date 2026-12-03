@@ -33,6 +33,7 @@ class TeamsApiTest(unittest.TestCase):
         self.db = FakeDatabase()
         seed(self.db)
         self.now = OPEN
+        self.db.clock = lambda: self.now.astimezone(UTC).replace(tzinfo=None)  # the database clock ($$NOW) follows the test clock
         self.settings = settings()
         previous_db = getattr(app.state, "db", None)
         app.state.db = self.db
@@ -88,7 +89,7 @@ class TeamsApiTest(unittest.TestCase):
         self.assertEqual(created["squad"], squad())
         [doc] = self.teams()
         self.assertEqual(doc["user_id"], self.alice.user.key)  # the stable user id, never the email
-        self.assertEqual(set(doc), {"_id", "user_id", "season_id", "name", "squad", "version", "created_at", "updated_at"})
+        self.assertEqual(set(doc), {"_id", "user_id", "season_id", "name", "squad", "version", "created_at", "updated_at", "committed_at"})
         self.assertNotIn("alice@example.com", str(doc))
         self.assertNotIn("price", str(doc["squad"]))
         self.assertEqual(set(self.db["fantasy_teams"].indexes), {"user_season_unique"})

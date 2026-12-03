@@ -19,6 +19,9 @@
     python -m app.cli sync-portraits [--snapshot PATH] [--check-images] [--dry-run]
                                       match UEFA Fantasy players to Sport5 players and write the local-only
                                       portrait mapping (image URLs only) under the git-ignored backend/data/
+    python -m app.cli lock-squads [--round-id N] [--dry-run | --check]
+                                      snapshot every saved squad of each matchday that has locked (idempotent;
+                                      run every few minutes); --check exits 1 if a lock is overdue
 """
 from __future__ import annotations
 
@@ -407,6 +410,60 @@ async def run_freeze_predictions(season_id: int, round_index: int, model_names: 
     return 0
 
 
+async def run_lock_squads(round_id: int | None, dry_run: bool, check: bool) -> int:
+    from app.repositories.squad_locks import LockStore
+    from app.repositories.teams import TeamStore
+    from app.services.matchday_locks import LOCK_JOB_GRACE, overdue_rounds, run_locks
+    from app.services.squad_window import matchday_schedule
+
+    try:
+        mongo = create_client(settings)  # an SRV address is resolved here: offline or invalid fails early
+    except PyMongoError as exc:
+        # Only the error type: pymongo messages can contain the connection string or cluster host.
+        print(f"Squad locks not run: cannot set up the database connection ({type(exc).__name__}); safe to re-run.",
+              file=sys.stderr)
+        return 1
+    if mongo is None:
+        print("MONGODB_URI is not set (see backend/.env.example).", file=sys.stderr)
+        return 2
+    db = mongo[settings.mongodb_database]
+    try:
+        repo, teams, locks = FantasyRepository(db), TeamStore(db), LockStore(db)
+        season = await repo.latest_season()
+        if season is None:
+            print("No season has been synchronized yet.", file=sys.stderr)
+            return 1
+        now = now_utc()
+        try:
+            matchdays, _ = matchday_schedule(season.rounds, await repo.fixtures(season.id), now)
+        except DeadlineUnverifiable as exc:
+            print(f"Squad locks not run: the matchday schedule cannot be verified ({exc}).", file=sys.stderr)
+            return 1
+        if check:
+            overdue = [m for m in overdue_rounds(matchdays, await teams.earliest_created_at(season.id),
+                                                 await locks.round_locks(season.id), now)
+                       if now >= m.locks_at + LOCK_JOB_GRACE]
+            for m in overdue:
+                print(f"OVERDUE: season {season.id} round {m.round_id} (matchday {m.index}) locked at "
+                      f"{m.locks_at.isoformat()} and its squad snapshots are not complete; run lock-squads.")
+            if not overdue:
+                print(f"Season {season.id}: no overdue matchday locks.")
+            return 1 if overdue else 0
+        reports = await run_locks(matchdays, season.id, teams, locks, now, round_id=round_id, dry_run=dry_run)
+    except PyMongoError as exc:
+        print(f"Squad locks interrupted by a database error (safe to re-run): {type(exc).__name__}", file=sys.stderr)
+        return 1
+    finally:
+        await mongo.close()
+    if round_id is not None and not reports:
+        print(f"Round {round_id} is not a scheduled matchday of season {season.id}.", file=sys.stderr)
+        return 1
+    print(f"Season {season.id} squad locks{' (dry run: nothing written)' if dry_run else ''}:")
+    for r in reports:
+        print("  " + r.format())
+    return 1 if any(r.outcome == "incomplete" for r in reports) else 0
+
+
 async def run_evaluate_freeze(path: Path, expected_sha: str | None, json_path: Path | None, allow_version_mismatch: bool) -> int:
     """Read-only: verifies the freeze, builds the round's results in memory and scores the frozen predictions."""
     mongo = create_client(settings)
@@ -506,7 +563,14 @@ def main(argv: list[str] | None = None) -> int:
     ev.add_argument("--expected-sha", help="payload_sha256 recorded externally at freeze time")
     ev.add_argument("--json", type=Path, help="write the evaluation report to a new local file")
     ev.add_argument("--allow-version-mismatch", action="store_true")
+    lk = commands.add_parser("lock-squads", help="snapshot saved squads of every matchday that has locked (idempotent)")
+    lk.add_argument("--round-id", type=int, help="only this round")
+    lk_mode = lk.add_mutually_exclusive_group()
+    lk_mode.add_argument("--dry-run", action="store_true", help="report what would be captured; writes nothing")
+    lk_mode.add_argument("--check", action="store_true", help="exit 1 if a matchday lock is overdue (for monitoring)")
     args = parser.parse_args(argv)
+    if args.command == "lock-squads":
+        return asyncio.run(run_lock_squads(args.round_id, args.dry_run, args.check))
     if args.command == "freeze-predictions":
         return asyncio.run(run_freeze_predictions(args.season_id, args.round_index, args.models.split(","), args.out, args.allow_additional))
     if args.command == "evaluate-freeze":
