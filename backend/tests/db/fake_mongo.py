@@ -3,9 +3,11 @@
 Documents and filters are round-tripped through BSON, so values behave as they would in MongoDB
 (non-string keys fail, datetimes lose microseconds and tzinfo). Unique indexes are enforced.
 Supported filters: equality, {"$ne": value}, {"$in": [...]}, {"$gt": value}, {"$lt": value},
-{"$exists": bool} and {"$expr": {"$lt": ["$$NOW", value]}} (the database clock, FakeDatabase.clock).
+{"$exists": bool} (dotted paths too) and {"$expr": ...} with the aggregation operators $lt, $and, $or, $eq,
+$type, $ifNull, $getField and $mergeObjects over "$$NOW" (the database clock, FakeDatabase.clock), field
+paths ("$a.b") and literals.
 Supported updates: $set and $setOnInsert (also through find_one_and_update with upsert), and update
-pipelines of $set stages whose values may be "$$NOW" or {"$literal": value}.
+pipelines of $set stages whose values are such expressions or {"$literal": value}.
 Failures can be injected for every operation (FakeDatabase.failure) or for one collection method
 (FakeDatabase.fail_on["players.bulk_write"] = error).
 """
@@ -31,22 +33,85 @@ def _db_now() -> datetime:
 _CLOCK: list[Callable[[], datetime]] = [_db_now]  # the database clock of the collection being queried
 
 
-def _expr(condition: dict[str, Any]) -> bool:
-    [(op, (left, right))] = condition.items()
-    if op != "$lt" or left != "$$NOW":
-        raise NotImplementedError(f"fake $expr supports only $lt with $$NOW, not {condition}")
-    return _CLOCK[0]() < right
+class _Missing:
+    def __repr__(self) -> str:
+        return "MISSING"
+
+
+MISSING = _Missing()
+
+
+def _get(doc: Any, path: str) -> Any:
+    for part in path.split("."):
+        if not isinstance(doc, dict) or part not in doc:
+            return MISSING
+        doc = doc[part]
+    return doc
+
+
+def _type(value: Any) -> str:
+    if value is MISSING:
+        return "missing"
+    return {type(None): "null", bool: "bool", int: "int", float: "double", str: "string", dict: "object",
+            list: "array", datetime: "date"}.get(type(value), "unknown")
+
+
+def _eval(doc: dict[str, Any], x: Any) -> Any:
+    """A small aggregation-expression evaluator: exactly the operators the repositories use."""
+    if isinstance(x, str):
+        if x == "$$NOW":
+            return _CLOCK[0]()
+        if x.startswith("$$"):
+            raise NotImplementedError(f"fake expressions do not support {x}")
+        return _get(doc, x[1:]) if x.startswith("$") else x
+    if isinstance(x, list):
+        return [_eval(doc, v) for v in x]
+    if not isinstance(x, dict):
+        return x
+    if len(x) == 1 and next(iter(x)).startswith("$"):
+        [(op, arg)] = x.items()
+        if op == "$literal":
+            return arg
+        if op == "$lt":
+            left, right = (_eval(doc, a) for a in arg)
+            if left is MISSING or right is MISSING or left is None or right is None:
+                return left is MISSING and right is not MISSING  # missing/null sort before any value
+            return left < right
+        if op == "$eq":
+            left, right = (_eval(doc, a) for a in arg)
+            return left == right
+        if op == "$and":
+            return all(_eval(doc, a) for a in arg)
+        if op == "$or":
+            return any(_eval(doc, a) for a in arg)
+        if op == "$type":
+            return _type(_eval(doc, arg))
+        if op == "$ifNull":
+            first, fallback = (_eval(doc, a) for a in arg)
+            return fallback if first is None or first is MISSING else first
+        if op == "$getField":
+            source = _eval(doc, arg["input"])
+            return source.get(arg["field"], MISSING) if isinstance(source, dict) else MISSING
+        if op == "$mergeObjects":
+            out: dict[str, Any] = {}
+            for part in (_eval(doc, a) for a in arg):
+                if isinstance(part, dict):
+                    out.update(part)
+            return out
+        raise NotImplementedError(f"fake expressions do not support {op}")
+    return {k: v for k, v in ((k, _eval(doc, v)) for k, v in x.items()) if v is not MISSING}
 
 
 def _matches(doc: dict[str, Any], query: dict[str, Any]) -> bool:
     for field, condition in query.items():
         if field == "$expr":
-            if not _expr(condition):
+            if _eval(doc, condition) is not True:
                 return False
             continue
-        value = doc.get(field)
+        value = _get(doc, field)
+        value = None if value is MISSING else value
         if isinstance(condition, dict) and "$exists" in condition:
-            if (field in doc) != bool(condition["$exists"]):
+            if (_get(doc, field) is not MISSING) != bool(condition["$exists"]):
                 return False
         elif isinstance(condition, dict) and "$ne" in condition:
             if value == condition["$ne"]:
@@ -162,12 +227,16 @@ class FakeCollection:
         self._database.check(self.name, "find_one_and_update")
         _CLOCK[0] = self._database.clock
         query = _bson(query)
-        update = {"$set": self._pipeline(update)} if isinstance(update, list) else _bson(update)
+        pipeline = update if isinstance(update, list) else None
+        update = {} if pipeline is not None else _bson(update)
         existing = next((d for d in self.docs if _matches(d, query)), None)
         if existing is not None:
-            updated = {**existing, **update.get("$set", {})}
+            changes = self._pipeline(pipeline, existing) if pipeline is not None else update.get("$set", {})
+            updated = {**existing, **changes}
             self._replace(existing, updated)
             return copy.deepcopy(updated if return_document else existing)
+        if pipeline is not None:
+            update = {"$set": self._pipeline(pipeline, {})}
         if not upsert:
             return None
         plain = {k: v for k, v in query.items() if not isinstance(v, dict) and not k.startswith("$")}
@@ -207,21 +276,18 @@ class FakeCollection:
         self._database.check(self.name, "find")
         return _Cursor(copy.deepcopy(_sort([d for d in self.docs if _matches(d, _bson(query))], sort)))
 
-    def _pipeline(self, stages: list[dict[str, Any]]) -> dict[str, Any]:
+    def _pipeline(self, stages: list[dict[str, Any]], doc: dict[str, Any]) -> dict[str, Any]:
+        """Top-level fields set by a pipeline of $set stages, evaluated against the current document."""
+        _CLOCK[0] = self._database.clock
         out: dict[str, Any] = {}
         for stage in stages:
             [(op, fields)] = stage.items()
             if op != "$set":
                 raise NotImplementedError(f"fake pipelines support only $set, not {op}")
             for key, value in fields.items():
-                if value == "$$NOW":
-                    out[key] = self._database.clock()
-                elif isinstance(value, dict) and set(value) == {"$literal"}:
-                    out[key] = value["$literal"]
-                elif isinstance(value, str) and value.startswith("$") or isinstance(value, dict):
-                    raise NotImplementedError(f"fake pipelines do not evaluate {value!r}; wrap literals in $literal")
-                else:
-                    out[key] = value
+                if "." in key:
+                    raise NotImplementedError("fake pipelines do not support dotted paths; use $mergeObjects")
+                out[key] = _eval({**doc, **out}, value)
         return _bson(out)
 
     def _replace(self, old: dict[str, Any] | None, new: dict[str, Any]) -> None:

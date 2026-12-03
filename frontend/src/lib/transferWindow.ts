@@ -27,8 +27,7 @@ export interface WindowMatchdayDto {
 
 export interface SquadWindowDto {
   state: "open" | "locked" | "season_over" | "unavailable";
-  // lock_pending: the previous matchday's squads are still being recorded; saving reopens once they are
-  reason: "open" | "matchday_in_progress" | "awaiting_reopen" | "lock_pending" | "season_over" | "schedule_unavailable";
+  reason: "open" | "matchday_in_progress" | "awaiting_reopen" | "season_over" | "schedule_unavailable";
   editable: boolean;
   message: string;
   closes_at: string | null;
@@ -50,7 +49,6 @@ export type TransferWindowState =
   | { kind: "open"; closesAtMs: number; matchday: MatchdaySchedule | null }
   | { kind: "in_progress"; lockedMatchday: MatchdaySchedule | null; nextMatchday: MatchdaySchedule | null; message: string }
   | { kind: "closed"; opensAtMs: number | null; lockedMatchday: MatchdaySchedule | null; nextMatchday: MatchdaySchedule | null; message: string }
-  | { kind: "pending"; message: string } // the previous lock is still recording squads: refresh soon
   | { kind: "season_over"; message: string }
   | { kind: "unavailable"; message: string };
 
@@ -93,7 +91,6 @@ export function windowState(dto: SquadWindowDto | null, nowMs: number): Transfer
       return { kind: "open", closesAtMs, matchday: nextMatchday };
     }
     case "locked":
-      if (dto.reason === "lock_pending") return { kind: "pending", message: dto.message };
       if (dto.reason === "awaiting_reopen") {
         return { kind: "closed", opensAtMs: ms(dto.opens_at), lockedMatchday, nextMatchday, message: dto.message };
       }

@@ -13,7 +13,7 @@ Fantasy Champions League, with one approved exception (rule 3's 08:00; Sport5 re
 5. Reopening never overrides the next matchday's lock: editing is only open strictly before it.
 
 Anything missing or inconsistent fails closed (state "unavailable"). This module decides editability from
-the schedule only; matchday snapshots and their effect on saving live in services/matchday_locks.py.
+the schedule only; per-round squad entries and observed locks live in services/round_entries.py.
 """
 from __future__ import annotations
 

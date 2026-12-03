@@ -15,12 +15,13 @@ free transfers per matchday (3 in season 12), and unlimited changes at the end o
   later) still uses the per-matchday allowance, so nothing is blocked, but it is reported as
   `stage_verified: false` and the lock job prints a readiness warning: it is never presented as a
   verified window until its stage rules are confirmed.
-- A transfer is a player in the candidate squad who was absent from the baseline: the user's most recent
-  immutable matchday snapshot. Counting is a set difference of player ids, so it depends on the final
+- A transfer is a player in the candidate squad who was absent from the baseline: the squad that applied to
+  the most recent locked matchday (services/round_entries.py: that matchday's saved entry, or the latest
+  earlier one carried forward). Counting is a set difference of player ids, so it depends on the final
   squad only: removing a player and restoring them costs nothing, and starter/bench moves and captain or
   vice-captain changes are free. Repeated saves never move the baseline; only a new lock does.
-- No snapshot yet: initial squad creation. Changes are unlimited until the first lock.
-- Missed matchdays: the baseline stays the most recent genuine snapshot, however old. The user then has the
+- No locked squad yet: initial squad creation. Changes are unlimited until the first lock.
+- Missed matchdays: the baseline is the last saved squad carried forward, however old. The user then has the
   normal per-matchday allowance against it; nothing is carried over and nothing is invented for the rounds missed.
 """
 from __future__ import annotations
@@ -28,7 +29,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any, Iterable, Literal
 
-from app.repositories.squad_locks import Snapshot
+from app.services.round_entries import LockedSquad
 
 # season id -> round ids that START a new Sport5 stage: the window before such a round allows unlimited
 # changes. Only add a round after confirming the boundary with Sport5 (see module docstring).
@@ -86,7 +87,7 @@ def players_in(candidate: Iterable[int], baseline: Iterable[int]) -> list[int]:
 @dataclass(frozen=True)
 class TransferStatus:
     mode: Literal["initial", "transfers", "stage_transition"]
-    baseline: Snapshot | None
+    baseline: LockedSquad | None
     used: int
     limit: int | None  # None: unlimited (initial creation, a verified stage transition) or rules unavailable
     players_in: list[int]
@@ -114,7 +115,7 @@ class TransferStatus:
         }
 
 
-def transfer_status(candidate: dict[str, Any] | None, baseline: Snapshot | None, policy: TransferPolicy,
+def transfer_status(candidate: dict[str, Any] | None, baseline: LockedSquad | None, policy: TransferPolicy,
                     upcoming_round_id: int | None = None) -> TransferStatus:
     free = policy.free_per_matchday
     if baseline is None:

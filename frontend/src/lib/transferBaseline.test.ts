@@ -127,14 +127,14 @@ describe("server transfer baseline", () => {
   });
 });
 
-describe("lock still being recorded", () => {
-  it("keeps editing closed with the server's message until the snapshots are complete", () => {
-    const dto: SquadWindowDto = {
-      state: "locked", reason: "lock_pending", editable: false, message: "הקבוצות של המחזור הקודם עדיין נרשמות במערכת.",
+describe("an unfamiliar locked reason", () => {
+  it("keeps editing closed with the server's message (fail closed)", () => {
+    const dto = {
+      state: "locked", reason: "lock_pending", editable: false, message: "הקבוצה נעולה.",
       closes_at: null, opens_at: null, time_zone: "Asia/Jerusalem", locked_matchday: null, next_matchday: null,
-    };
+    } as unknown as SquadWindowDto; // e.g. an older server's reason
     const state = windowState(dto, Date.parse("2026-12-10T09:00:00+02:00"));
-    expect(state.kind).toBe("pending");
+    expect(state.kind).toBe("in_progress");
     expect(lockReason(state)).toBe(dto.message);
   });
 });

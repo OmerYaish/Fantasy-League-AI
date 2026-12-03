@@ -89,7 +89,7 @@ class TeamsApiTest(unittest.TestCase):
         self.assertEqual(created["squad"], squad())
         [doc] = self.teams()
         self.assertEqual(doc["user_id"], self.alice.user.key)  # the stable user id, never the email
-        self.assertEqual(set(doc), {"_id", "user_id", "season_id", "name", "squad", "version", "created_at", "updated_at", "committed_at"})
+        self.assertEqual(set(doc), {"_id", "user_id", "season_id", "name", "squad", "version", "created_at", "updated_at", "committed_at", "rounds"})
         self.assertNotIn("alice@example.com", str(doc))
         self.assertNotIn("price", str(doc["squad"]))
         self.assertEqual(set(self.db["fantasy_teams"].indexes), {"user_season_unique"})
@@ -131,13 +131,14 @@ class TeamsApiTest(unittest.TestCase):
     def test_concurrent_writes_cannot_both_succeed(self):
         store, user = TeamStore(self.db), self.alice.user.key
         now = OPEN.astimezone(UTC)
+        guard = {"deadline": datetime(2026, 3, 10, 19, 15, tzinfo=IL), "round_id": 701}  # matchday 1's window
 
         async def race():
             await store.ensure_indexes()
-            first = await asyncio.gather(store.create(user, 77, squad(), None, now),
-                                         store.create(user, 77, squad(captain_id=31), None, now), return_exceptions=True)
-            second = await asyncio.gather(store.update(user, 77, 1, squad(captain_id=21), None, now),
-                                          store.update(user, 77, 1, squad(captain_id=22), None, now), return_exceptions=True)
+            first = await asyncio.gather(store.create(user, 77, squad(), None, now, **guard),
+                                         store.create(user, 77, squad(captain_id=31), None, now, **guard), return_exceptions=True)
+            second = await asyncio.gather(store.update(user, 77, 1, squad(captain_id=21), None, now, **guard),
+                                          store.update(user, 77, 1, squad(captain_id=22), None, now, **guard), return_exceptions=True)
             return first, second
 
         first, second = asyncio.run(race())

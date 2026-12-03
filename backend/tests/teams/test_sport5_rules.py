@@ -15,10 +15,11 @@ from app import cli
 from app.services import transfers
 from app.services.deadlines import DeadlineUnverifiable
 from app.services.squad_window import FeedDeadline, matchday_schedule, squad_window
+from app.repositories.teams import TeamRecord
+from app.services.round_entries import transfer_baseline
 from app.services.transfers import TransferPolicy, transfer_status
 from tests.teams.data import MD1, MD2, SEASON_ID, league_rounds, rounds, scheduled_fixtures, squad, swap
-from tests.teams.test_lock_cli import FakeClient
-from tests.teams.test_matchday_locks import IL, R1, R2, LockTestCase, between, lock, three_transfers
+from tests.teams.test_round_entries import IL, R1, R2, EntryTestCase, FakeClient, lock, three_transfers
 
 MD1_DEADLINE = datetime(2026, 3, 10, 19, 15)  # Sport5's exchangeEndDate: naive Israel time, kickoff 19:45
 
@@ -52,7 +53,7 @@ class FeedDeadlineTest(unittest.TestCase):
                     matchday_schedule(rounds(), scheduled_fixtures(), datetime(2026, 3, 1, 12, tzinfo=IL), feed)
 
 
-class Sport5ApiTest(LockTestCase):
+class Sport5ApiTest(EntryTestCase):
     def state_deadline(self, round_id, deadline):
         season = self.db["seasons"].docs[0]
         season["current_round_id"], season["transfer_window_end"] = round_id, deadline
@@ -67,13 +68,15 @@ class Sport5ApiTest(LockTestCase):
         res = self.save(self.alice, squad(captain_id=21), 2)
         self.assertEqual((res.status_code, res.json()["detail"]["code"]), (423, "squad_locked"))
         self.assertEqual(self.load(self.alice)["window"]["closes_at"], None)
-        # The job never snapshots before the deadline (plus its grace period) has passed on both clocks.
-        self.assertEqual(self.outcomes(self.run_job(at=lock(0) - timedelta(minutes=1)))[R1], "not_due")
-        self.assertEqual(self.outcomes(self.run_job(at=lock(0) + timedelta(minutes=1)))[R1], "not_due")
-        self.assertEqual(self.snapshots(), [])
-        self.assertEqual(self.outcomes(self.run_job(at=lock(0) + timedelta(minutes=3)))[R1], "complete")
-        [snap] = self.snapshots()
-        self.assertEqual((snap["squad"]["captain_id"], snap["locked_at"]), (31, lock(0).astimezone(UTC).replace(tzinfo=None)))
+        # Nothing is locked for anyone before the deadline; at it, the last squad saved before it applies.
+        self.now = lock(0) - timedelta(minutes=1)
+        self.assertEqual(self.locks(self.alice), [])
+        self.now = lock(0)
+        [locked] = self.locks(self.alice)
+        self.assertEqual((locked["round_id"], locked["squad"]["captain_id"], locked["locked_at"]), (R1, 31, lock(0).isoformat()))
+        entry = self.entries(self.alice)[str(R1)]
+        self.assertEqual((entry["deadline"], entry["committed_at"]),
+                         (lock(0).astimezone(UTC).replace(tzinfo=None), (lock(0) - timedelta(seconds=1)).astimezone(UTC).replace(tzinfo=None)))
 
     def test_a_contradicting_sport5_deadline_closes_saving(self):
         self.saved(self.alice, squad(), None)
@@ -161,44 +164,37 @@ class Sport5ApiTest(LockTestCase):
 
     def test_status_reports_the_policy(self):
         self.lock_first_matchday()
-        status = transfer_status(three_transfers(), asyncio.run(self.lock_store().latest_snapshot(self.alice.user.key, SEASON_ID)),
-                                 TransferPolicy(3), R2)
+        team = TeamRecord.from_doc(self.team_doc(self.alice))
+        status = transfer_status(three_transfers(), transfer_baseline(team, self.matchdays(), self.now), TransferPolicy(3), R2)
         self.assertEqual((status.mode, status.used, status.limit, status.exceeded), ("transfers", 3, 3, False))
 
-    def lock_store(self):
-        from app.repositories.squad_locks import LockStore
-        return LockStore(self.db)
 
-
-class Sport5CliTest(LockTestCase):
+class Sport5CliTest(EntryTestCase):
     def run_cli(self, *args):
         out = io.StringIO()
         with mock.patch.object(cli, "create_client", lambda _s: FakeClient(self.db)), \
                 mock.patch.object(cli, "now_utc", lambda: self.now.astimezone(UTC)), \
                 contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
-            code = cli.main(["lock-squads", *args])
+            code = cli.main(["rounds-check", *args])
         return code, out.getvalue()
 
-    def test_the_job_refuses_a_schedule_sport5_contradicts(self):
-        self.saved(self.alice, squad(), None)
+    def test_the_check_reports_a_schedule_sport5_contradicts(self):
         season = self.db["seasons"].docs[0]
         season["current_round_id"], season["transfer_window_end"] = R1, (lock(0) - timedelta(minutes=30)).replace(tzinfo=None)
-        self.now = lock(0) + timedelta(minutes=5)
         code, out = self.run_cli()
         self.assertEqual(code, 1)
-        self.assertIn("cannot be verified", out)
-        self.assertEqual(self.db["squad_locks"].docs, [])
-        season["transfer_window_end"] = lock(0).replace(tzinfo=None)  # Sport5 agrees: the job runs
+        self.assertIn("NOT verifiable", out)
+        season["transfer_window_end"] = lock(0).replace(tzinfo=None)  # Sport5 agrees
         code, out = self.run_cli()
         self.assertEqual(code, 0, out)
-        self.assertEqual(len(self.db["squad_locks"].docs), 1)
+        self.assertIn(f"next lock matchday 1 (round {R1})", out)
 
     def test_readiness_warning_is_non_blocking(self):
-        code, out = self.run_cli("--check")
+        code, out = self.run_cli()
         self.assertEqual(code, 0, out)
         self.assertIn("WARNING (readiness, non-blocking)", out)
         self.assertIn(str(R2), out)
         with mock.patch.dict(transfers.VERIFIED_LEAGUE_PHASE_ROUNDS, {SEASON_ID: frozenset(r.id for r in league_rounds())}):
-            code, out = self.run_cli("--check")
+            code, out = self.run_cli()
         self.assertEqual(code, 0, out)
         self.assertNotIn("WARNING", out)

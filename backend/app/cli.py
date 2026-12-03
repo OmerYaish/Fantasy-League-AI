@@ -19,9 +19,11 @@
     python -m app.cli sync-portraits [--snapshot PATH] [--check-images] [--dry-run]
                                       match UEFA Fantasy players to Sport5 players and write the local-only
                                       portrait mapping (image URLs only) under the git-ignored backend/data/
-    python -m app.cli lock-squads [--round-id N] [--dry-run | --check]
-                                      snapshot every saved squad of each matchday that has locked (idempotent;
-                                      run every few minutes); --check exits 1 if a lock is overdue
+    python -m app.cli migrate-round-entries [--dry-run]
+                                      one-off: record the per-round entry of teams saved before Step 17D.5
+                                      (guarded, idempotent); --dry-run lists exactly what would be written
+    python -m app.cli rounds-check    read-only: verify the matchday schedule against Sport5's deadline and
+                                      report rounds whose stage-transition rules are unverified
 """
 from __future__ import annotations
 
@@ -410,67 +412,105 @@ async def run_freeze_predictions(season_id: int, round_index: int, model_names: 
     return 0
 
 
-async def run_lock_squads(round_id: int | None, dry_run: bool, check: bool) -> int:
-    from app.repositories.squad_locks import LockStore
-    from app.repositories.teams import TeamStore
-    from app.services.matchday_locks import LOCK_JOB_GRACE, overdue_rounds, run_locks
+async def _season_schedule(db, now):
+    """(season, matchdays) with the same Sport5 deadline check as the API; raises DeadlineUnverifiable."""
     from app.services.squad_window import FeedDeadline, matchday_schedule
+
+    repo = FantasyRepository(db)
+    season = await repo.latest_season()
+    if season is None:
+        return None, []
+    matchdays, _ = matchday_schedule(season.rounds, await repo.fixtures(season.id), now, FeedDeadline.of_season(season))
+    return season, matchdays
+
+
+def _readiness(season, matchdays, now) -> None:
     from app.services.transfers import TransferPolicy
 
+    upcoming = [r.id for r in season.rounds if r.id not in {m.round_id for m in matchdays if m.locks_at <= now}]
+    unverified = TransferPolicy.for_season(season).unverified_rounds(upcoming)
+    if unverified:
+        print(f"WARNING (readiness, non-blocking): season {season.id} rounds {unverified} have unverified Sport5 "
+              "stage-transition rules; their windows use the per-matchday allowance until confirmed "
+              "(app/services/transfers.py).")
+
+
+def _connect(action: str):
     try:
-        mongo = create_client(settings)  # an SRV address is resolved here: offline or invalid fails early
+        return create_client(settings), None  # an SRV address is resolved here: offline or invalid fails early
     except PyMongoError as exc:
         # Only the error type: pymongo messages can contain the connection string or cluster host.
-        print(f"Squad locks not run: cannot set up the database connection ({type(exc).__name__}); safe to re-run.",
-              file=sys.stderr)
+        return None, f"{action} not run: cannot set up the database connection ({type(exc).__name__}); safe to re-run."
+
+
+async def run_rounds_check() -> int:
+    """Read-only: is the schedule verifiable against Sport5's deadline, and which rounds lack verified stage rules."""
+    mongo, failure = _connect("Rounds check")
+    if failure:
+        print(failure, file=sys.stderr)
+        return 1
+    if mongo is None:
+        print("MONGODB_URI is not set (see backend/.env.example).", file=sys.stderr)
+        return 2
+    try:
+        now = now_utc()
+        try:
+            season, matchdays = await _season_schedule(mongo[settings.mongodb_database], now)
+        except DeadlineUnverifiable as exc:
+            print(f"Schedule NOT verifiable: saving is closed until it is ({exc}).", file=sys.stderr)
+            return 1
+        if season is None:
+            print("No season has been synchronized yet.", file=sys.stderr)
+            return 1
+        _readiness(season, matchdays, now)
+        upcoming = [m for m in matchdays if m.locks_at > now]
+        nxt = min(upcoming, key=lambda m: m.locks_at) if upcoming else None
+        print(f"Season {season.id}: schedule verified; next lock "
+              f"{f'matchday {nxt.index} (round {nxt.round_id}) at {nxt.locks_at.isoformat()}' if nxt else 'none'}.")
+        return 0
+    except PyMongoError as exc:
+        print(f"Rounds check failed during a database read: {type(exc).__name__}", file=sys.stderr)
+        return 1
+    finally:
+        await mongo.close()
+
+
+async def run_migrate_round_entries(dry_run: bool) -> int:
+    from app.repositories.teams import TeamStore
+    from app.services.entry_migration import apply, plan
+
+    mongo, failure = _connect("Round-entry migration")
+    if failure:
+        print(failure, file=sys.stderr)
         return 1
     if mongo is None:
         print("MONGODB_URI is not set (see backend/.env.example).", file=sys.stderr)
         return 2
     db = mongo[settings.mongodb_database]
     try:
-        repo, teams, locks = FantasyRepository(db), TeamStore(db), LockStore(db)
-        season = await repo.latest_season()
+        now = now_utc()
+        try:
+            season, matchdays = await _season_schedule(db, now)
+        except DeadlineUnverifiable as exc:
+            print(f"Migration not run: the matchday schedule cannot be verified ({exc}).", file=sys.stderr)
+            return 1
         if season is None:
             print("No season has been synchronized yet.", file=sys.stderr)
             return 1
-        now = now_utc()
-        try:
-            # The same Sport5 deadline check as the API (app.api.teams.feed_deadline).
-            matchdays, _ = matchday_schedule(season.rounds, await repo.fixtures(season.id), now, FeedDeadline.of_season(season))
-        except DeadlineUnverifiable as exc:
-            print(f"Squad locks not run: the matchday schedule cannot be verified ({exc}).", file=sys.stderr)
-            return 1
-        # Readiness only (never changes the exit code): upcoming rounds whose stage rules are unconfirmed.
-        upcoming = [r.id for r in season.rounds if r.id not in {m.round_id for m in matchdays if m.locks_at <= now}]
-        unverified = TransferPolicy.for_season(season).unverified_rounds(upcoming)
-        if unverified:
-            print(f"WARNING (readiness, non-blocking): season {season.id} rounds {unverified} have unverified Sport5 "
-                  "stage-transition rules; their windows use the per-matchday allowance until confirmed "
-                  "(app/services/transfers.py).")
-        if check:
-            overdue = [m for m in overdue_rounds(matchdays, await teams.earliest_created_at(season.id),
-                                                 await locks.round_locks(season.id), now)
-                       if now >= m.locks_at + LOCK_JOB_GRACE]
-            for m in overdue:
-                print(f"OVERDUE: season {season.id} round {m.round_id} (matchday {m.index}) locked at "
-                      f"{m.locks_at.isoformat()} and its squad snapshots are not complete; run lock-squads.")
-            if not overdue:
-                print(f"Season {season.id}: no overdue matchday locks.")
-            return 1 if overdue else 0
-        reports = await run_locks(matchdays, season.id, teams, locks, now, round_id=round_id, dry_run=dry_run)
+        teams = TeamStore(db)
+        planned = plan(await teams.season_team_docs(season.id), matchdays, now)
+        if not dry_run:
+            await apply(teams, planned)
     except PyMongoError as exc:
-        print(f"Squad locks interrupted by a database error (safe to re-run): {type(exc).__name__}", file=sys.stderr)
+        print(f"Migration interrupted by a database error (safe to re-run): {type(exc).__name__}", file=sys.stderr)
         return 1
     finally:
         await mongo.close()
-    if round_id is not None and not reports:
-        print(f"Round {round_id} is not a scheduled matchday of season {season.id}.", file=sys.stderr)
-        return 1
-    print(f"Season {season.id} squad locks{' (dry run: nothing written)' if dry_run else ''}:")
-    for r in reports:
-        print("  " + r.format())
-    return 1 if any(r.outcome == "incomplete" for r in reports) else 0
+    print(f"Season {season.id} round-entry migration{' (dry run: nothing written)' if dry_run else ''}: "
+          f"{len(planned)} saved team(s)")
+    for _, item in planned:
+        print("  " + item.format())
+    return 1 if any(item.action == "changed" for _, item in planned) else 0
 
 
 async def run_evaluate_freeze(path: Path, expected_sha: str | None, json_path: Path | None, allow_version_mismatch: bool) -> int:
@@ -572,14 +612,14 @@ def main(argv: list[str] | None = None) -> int:
     ev.add_argument("--expected-sha", help="payload_sha256 recorded externally at freeze time")
     ev.add_argument("--json", type=Path, help="write the evaluation report to a new local file")
     ev.add_argument("--allow-version-mismatch", action="store_true")
-    lk = commands.add_parser("lock-squads", help="snapshot saved squads of every matchday that has locked (idempotent)")
-    lk.add_argument("--round-id", type=int, help="only this round")
-    lk_mode = lk.add_mutually_exclusive_group()
-    lk_mode.add_argument("--dry-run", action="store_true", help="report what would be captured; writes nothing")
-    lk_mode.add_argument("--check", action="store_true", help="exit 1 if a matchday lock is overdue (for monitoring)")
+    mg = commands.add_parser("migrate-round-entries", help="record per-round entries of teams saved before Step 17D.5")
+    mg.add_argument("--dry-run", action="store_true", help="list exactly what would be written; writes nothing")
+    commands.add_parser("rounds-check", help="read-only: schedule verification and stage-rule readiness")
     args = parser.parse_args(argv)
-    if args.command == "lock-squads":
-        return asyncio.run(run_lock_squads(args.round_id, args.dry_run, args.check))
+    if args.command == "migrate-round-entries":
+        return asyncio.run(run_migrate_round_entries(args.dry_run))
+    if args.command == "rounds-check":
+        return asyncio.run(run_rounds_check())
     if args.command == "freeze-predictions":
         return asyncio.run(run_freeze_predictions(args.season_id, args.round_index, args.models.split(","), args.out, args.allow_additional))
     if args.command == "evaluate-freeze":
