@@ -16,7 +16,7 @@ from datetime import datetime
 
 from app.prediction.squad_optimizer import (
     POSITIONS, Candidate, Outcome, SquadInfeasible, SquadRules, check_squad, expected_substitute_contribution,
-    hindsight_optimum, optimize_squad, rules_for_round, score_squad,
+    formation_scan, hindsight_optimum, legal_formations, optimize_squad, resolve_round_rules, rules_for_round, score_squad,
 )
 
 POSITION_CODES = {1: "GK", 2: "DEF", 3: "MID", 4: "FWD"}
@@ -103,6 +103,27 @@ def _model_squad(name, ids, pool, preds, outcomes, rules, names, clubs, hindsigh
     }
 
 
+def formation_validation(cands: list[Candidate], pool, preds, outcomes, rules, names, clubs) -> dict:
+    """Seven fixed-formation optima next to the free optimum, selected from predictions only. Actual points are
+    attached afterwards as an ex-post diagnostic and never influence any selection."""
+    scan = formation_scan(cands, rules)
+    rows = []
+    for name, v in scan["formations"].items():
+        sq = v["squad"]
+        actual = score_squad(sq, outcomes)["actual_bonus_free_squad_points"] if sq is not None else None
+        rows.append({"formation": name, "feasible": v["feasible"], "status": v["status"],
+                     "predicted_starting_xi": v["predicted_starting_xi"], "difference_from_best": v["difference_from_best"],
+                     "predicted_bench": v["predicted_bench"], "cost": v["cost"], "tied_best": name in scan["tied_formations"],
+                     "actual_bonus_free_squad_points_ex_post": actual,
+                     "squad": None if sq is None else sq.as_dict(),
+                     "players": None if sq is None else _lines(sq, pool, preds, outcomes, names, clubs)})
+    free = scan["free"]
+    return {"free_formation": free.formation, "free_predicted_starting_xi": free.predicted_starting_xi,
+            "best_predicted_starting_xi": scan["best_predicted_starting_xi"], "tolerance": scan["tolerance"],
+            "tied_formations": scan["tied_formations"], "runner_up_gap": scan["runner_up_gap"],
+            "consistent": scan["consistent"], "verdict": scan["verdict"], "formations": rows}
+
+
 def _hindsight(ids, pool, outcomes, rules, names, clubs) -> dict:
     cands = [Candidate(pid, POSITION_CODES[pool[pid]["position_code"]], int(pool[pid]["price"]), pool[pid]["team_id"], 0.0)
              for pid in sorted(ids)]
@@ -134,6 +155,9 @@ def compare_squads(payload: dict, targets: dict[int, dict], rules: SquadRules,
         for name, pm in preds.items():
             ids = common_ids if scope == "common" else set(pool) & set(pm)
             models[name] = _model_squad(name, ids, pool, pm, outcomes, rules, names, clubs, hindsight_for(ids))
+            if models[name]["status"] == "ok":
+                models[name]["formation_validation"] = formation_validation(
+                    _candidates(pool, pm, ids), pool, pm, outcomes, rules, names, clubs)
             models[name]["coverage"] = {"candidates": len(ids), "pool": len(pool),
                                         "by_position": {p: sum(POSITION_CODES[pool[i]["position_code"]] == p for i in ids) for p in POSITIONS}}
         ok = [m for m in models.values() if m["status"] == "ok"]
@@ -160,7 +184,21 @@ def compare_squads(payload: dict, targets: dict[int, dict], rules: SquadRules,
                  "common": len(common_ids), "with_actual_outcome": sum(1 for pid in pool if pid in outcomes)},
         "populations": populations,
         "hindsight_squads": {"common": hindsight_for(common_ids)},
+        "hindsight_formations": _hindsight_formations(common_ids, pool, outcomes, rules),
+        "legal_formations": ["-".join(map(str, f)) for f in legal_formations(rules)],
     }
+
+
+def _hindsight_formations(ids, pool, outcomes, rules) -> dict:
+    """Cross-check of the hindsight bound: best legal XI with actual points under each fixed formation."""
+    cands = [Candidate(pid, POSITION_CODES[pool[pid]["position_code"]], int(pool[pid]["price"]), pool[pid]["team_id"],
+                       float(outcomes[pid].points if outcomes[pid].played else 0))
+             for pid in sorted(ids) if pid in outcomes and outcomes[pid].played is not None
+             and not (outcomes[pid].played and outcomes[pid].points is None)]
+    scan = formation_scan(cands, rules)
+    return {"free_formation": scan["free"].formation, "best": scan["best_predicted_starting_xi"],
+            "tied_formations": scan["tied_formations"], "consistent": scan["consistent"],
+            "by_formation": {k: v["predicted_starting_xi"] for k, v in scan["formations"].items()}}
 
 
 def _ids(m: dict) -> set[int]:
@@ -171,14 +209,15 @@ def _xi(m: dict) -> set[int]:
     return {p["player_id"] for p in m["players"] if p["role"] == "starter"}
 
 
-async def evaluate_freeze_squads(repo, document: dict, now: datetime) -> dict:
-    """Read-only: season budget from the stored Sport5 rules, verified results built in memory, then `compare_squads`."""
+async def evaluate_freeze_squads(repo, document: dict, now: datetime, stage=None, budget=None) -> dict:
+    """Read-only: rules from the verified stage (or an explicit stage/budget, see `resolve_round_rules`), verified
+    results built in memory, then `compare_squads`."""
     from app.prediction.freeze import frozen_round_targets
 
     payload = document["payload"]
     season = await repo.document("seasons", {"id": payload["season_id"]})
-    budget = ((season or {}).get("rules") or {}).get("starting_budget")
-    rules = rules_for_round(payload["season_id"], payload["round_id"], budget)
+    season_budget = ((season or {}).get("rules") or {}).get("starting_budget")
+    rules = resolve_round_rules(payload["season_id"], payload["round_id"], season_budget, stage, budget)
     targets = await frozen_round_targets(repo, payload, now)
     pool, _ = frozen_pool(payload)
     players = await repo.players_by_id(payload["season_id"], sorted(pool))

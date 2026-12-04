@@ -9,8 +9,8 @@ from app.core.canonical import canonical_sha256
 from app.prediction.squad_evaluation import compare_squads
 from app.prediction.squad_optimizer import (
     CLUB_LIMITS, POSITIONS, STARTER_LINES, Candidate, Outcome, SquadInfeasible, SquadRulesUnavailable, Stage,
-    check_squad, expected_substitute_contribution, hindsight_optimum, optimize_squad, rules_for_round,
-    rules_for_stage, score_squad,
+    check_squad, expected_substitute_contribution, formation_name, formation_scan, hindsight_optimum,
+    legal_formations, optimize_squad, resolve_round_rules, rules_for_round, rules_for_stage, score_squad,
 )
 
 M = 1_000_000
@@ -27,8 +27,9 @@ def basic_pool(extra=()):
     return pool(list(spec) + list(extra))
 
 
-def brute_force(cands, rules):
-    """Lexicographic (XI, bench) optimum by enumerating every squad and bench; None if infeasible."""
+def brute_force(cands, rules, formation=None):
+    """Lexicographic (XI, bench) optimum by enumerating every squad and bench (optionally with a fixed
+    (DEF, MID, FWD) formation); None if infeasible."""
     best = None
     by_id = {c.player_id: c for c in cands}
     for squad in itertools.combinations(cands, 15):
@@ -45,6 +46,8 @@ def brute_force(cands, rules):
         for bench in itertools.product(*(per[p] for p in POSITIONS)):
             counts = {p: len(per[p]) - 1 for p in POSITIONS}
             if not all(STARTER_LINES[p][0] <= counts[p] <= STARTER_LINES[p][1] for p in POSITIONS):
+                continue
+            if formation is not None and (counts["DEF"], counts["MID"], counts["FWD"]) != tuple(formation):
                 continue
             bench_ids = {c.player_id for c in bench}
             xi = sum(c.predicted for c in squad if c.player_id not in bench_ids)
@@ -77,6 +80,21 @@ class StageRules(unittest.TestCase):
             rules_for_round(12, 289, None)  # budget is never guessed
         with self.assertRaises(SquadRulesUnavailable):
             rules_for_stage(Stage.FINAL, 0)
+
+    def test_resolved_rules_for_future_rounds(self):
+        md6 = resolve_round_rules(12, 290, 120_000_000)  # matchday 6: verified league phase
+        self.assertEqual((md6.stage, md6.budget, md6.max_per_club), (Stage.LEAGUE_PHASE, 120_000_000, 2))
+        with self.assertRaises(SquadRulesUnavailable):
+            resolve_round_rules(12, 293, 120_000_000)  # unverified stage, nothing given
+        with self.assertRaises(SquadRulesUnavailable):
+            resolve_round_rules(12, 293, 120_000_000, Stage.ROUND_OF_16)  # knockout budget never guessed
+        with self.assertRaises(SquadRulesUnavailable):
+            resolve_round_rules(12, 290, 120_000_000, Stage.FINAL, 120_000_000)  # contradicts verified league phase
+        for stage in Stage:
+            if stage == Stage.LEAGUE_PHASE:
+                continue
+            r = resolve_round_rules(12, 293, 120_000_000, stage, 130_000_000)
+            self.assertEqual((r.stage, r.budget, r.max_per_club), (stage, 130_000_000, CLUB_LIMITS[stage]))
 
     def test_every_stage_transition_changes_the_binding_club_limit(self):
         # Club 1 has 11 very cheap, high-scoring players covering every slot; the optimizer takes exactly the limit.
@@ -323,6 +341,118 @@ class Evaluation(unittest.TestCase):
             actuals = [r["actual_bonus_free_squad_points"] for r in scope["ranking"]]
             self.assertEqual(actuals, sorted(actuals, reverse=True))
         self.assertIn("a|b", common["overlap"])
+
+    def test_squads_and_formations_never_depend_on_actual_outcomes(self):
+        payload, targets = synthetic_payload()
+        flipped = {pid: {"appeared": not t["appeared"], "target_points": 20 - t["target_points"]} for pid, t in targets.items()}
+        rules = rules_for_round(12, 289, 120_000_000)
+        a, b = compare_squads(payload, targets, rules), compare_squads(payload, flipped, rules)
+        for scope in ("common", "own"):
+            for name in ("a", "b"):
+                ma, mb = a["populations"][scope]["models"][name], b["populations"][scope]["models"][name]
+                self.assertEqual(ma["squad"]["starters"], mb["squad"]["starters"])
+                self.assertEqual(ma["squad"]["bench"], mb["squad"]["bench"])
+                fa, fb = ma["formation_validation"], mb["formation_validation"]
+                self.assertEqual(fa["free_formation"], fb["free_formation"])
+                self.assertEqual([(r["formation"], r["predicted_starting_xi"], r["squad"]) for r in fa["formations"]],
+                                 [(r["formation"], r["predicted_starting_xi"], r["squad"]) for r in fb["formations"]])
+                self.assertTrue(fa["consistent"])
+                self.assertEqual(len(fa["formations"]), 7)
+
+
+SEVEN = ["3-4-3", "3-5-2", "4-3-3", "4-4-2", "4-5-1", "5-3-2", "5-4-1"]
+
+
+def shaped_pool(defs, mids, fwds, others=(1, 1, 1)):
+    """Cheap players on distinct clubs; exactly `defs`/`mids`/`fwds` players of each outfield line score 10, the
+    rest score `others`, so the formation (defs, mids, fwds) is the unique XI optimum when it is legal."""
+    spec = [("GK", 5, 100 + i, 4 - i) for i in range(3)]
+    for pos, top, low, count in (("DEF", defs, others[0], 7), ("MID", mids, others[1], 7), ("FWD", fwds, others[2], 5)):
+        base = len(spec) + 200
+        spec += [(pos, 5, base + i, 10 if i < top else low) for i in range(count)]
+    return pool(spec)
+
+
+class FormationFreedom(unittest.TestCase):
+    rules = rules_for_stage(Stage.LEAGUE_PHASE, 120 * M)
+
+    def test_exactly_the_seven_sport5_formations_are_legal(self):
+        self.assertEqual([formation_name(f) for f in legal_formations(self.rules)], SEVEN)
+        for stage in Stage:  # the club limit changes by stage, the formations do not
+            self.assertEqual(len(legal_formations(rules_for_stage(stage, 120 * M))), 7)
+
+    def test_each_formation_is_chosen_when_it_is_uniquely_optimal(self):
+        for name in SEVEN:  # includes 3-5-2, 4-4-2 and 5-3-2
+            d, m, f = map(int, name.split("-"))
+            cands = shaped_pool(d, m, f)
+            squad = optimize_squad(cands, self.rules)
+            self.assertEqual(squad.formation, name)
+            self.assertAlmostEqual(squad.predicted_starting_xi, 4 + 100)
+            scan = formation_scan(cands, self.rules)
+            self.assertEqual((scan["tied_formations"], scan["verdict"], scan["consistent"]), ([name], "strict optimum", True))
+
+    def test_343_is_not_chosen_when_it_is_not_optimal(self):
+        for name in ("3-5-2", "4-4-2", "5-3-2"):
+            d, m, f = map(int, name.split("-"))
+            self.assertNotEqual(optimize_squad(shaped_pool(d, m, f), self.rules).formation, "3-4-3")
+
+    def test_fixed_formations_are_legal_and_match_brute_force(self):
+        rng = random.Random(21)
+        checked = 0
+        for trial in range(8):
+            spec = [("GK", rng.randint(4, 6), rng.randint(1, 7), rng.uniform(0, 6)) for _ in range(2)] \
+                + [(p, rng.randint(4, 10), rng.randint(1, 7), rng.uniform(-1, 9)) for p in ("DEF",) * 6 + ("MID",) * 6 + ("FWD",) * 3]
+            cands = pool(spec)
+            rules = rules_for_stage(rng.choice(list(Stage)), rng.randint(90, 115) * M)
+            by_id = {c.player_id: c for c in cands}
+            fixed = {}
+            for f in legal_formations(rules):
+                expected = brute_force(cands, rules, f)
+                if expected is None:
+                    with self.assertRaises(SquadInfeasible):
+                        optimize_squad(cands, rules, f)
+                    continue
+                sq = optimize_squad(cands, rules, f)
+                self.assertEqual(sq.formation, formation_name(f))
+                self.assertEqual(check_squad(sq, by_id), [])  # budget, club cap, one substitute per position
+                self.assertLessEqual(sq.cost, rules.budget)
+                self.assertLessEqual(max(sq.club_counts.values()), rules.max_per_club)
+                self.assertAlmostEqual(sq.predicted_starting_xi, expected[0], places=5)
+                self.assertAlmostEqual(sq.predicted_bench, expected[1], places=5)
+                fixed[formation_name(f)] = sq.predicted_starting_xi
+                checked += 1
+            if fixed:
+                scan = formation_scan(cands, rules)
+                self.assertTrue(scan["consistent"])
+                self.assertAlmostEqual(scan["free"].predicted_starting_xi, max(fixed.values()), places=5)
+                self.assertIn(scan["free"].formation, scan["tied_formations"])
+        self.assertGreater(checked, 20)
+
+    def test_formation_ties_are_broken_by_the_bench_policy_then_ids(self):
+        # Four DEF, four MID and three FWD score 10: 3-4-3, 4-3-3 and 4-4-2 tie on the XI (100 + GK).
+        # Bench policy: leftovers DEF 2, MID 1, FWD 3, so the bench is 3-4-3: 10+1+3, 4-3-3: 2+10+3, 4-4-2: 2+1+10.
+        cands = shaped_pool(4, 4, 3, others=(2, 1, 3))
+        scan = formation_scan(cands, self.rules)
+        self.assertEqual(scan["tied_formations"], ["3-4-3", "4-3-3", "4-4-2"])
+        self.assertEqual(scan["verdict"], "tied on predicted XI; chosen by the bench policy then the lowest player ids")
+        self.assertEqual(scan["free"].formation, "4-3-3")
+        self.assertTrue(scan["consistent"])
+        for _ in range(3):
+            self.assertEqual(optimize_squad(list(reversed(cands)), self.rules).as_dict()["starters"], scan["free"].as_dict()["starters"])
+
+    def test_illegal_formation_is_refused(self):
+        with self.assertRaises(ValueError):
+            optimize_squad(basic_pool(), self.rules, (2, 5, 3))
+
+    def test_input_order_does_not_change_objectives(self):
+        cands = basic_pool()
+        base = formation_scan(cands, self.rules)
+        shuffled = cands[:]
+        random.Random(5).shuffle(shuffled)
+        again = formation_scan(shuffled, self.rules)
+        self.assertEqual({k: v["predicted_starting_xi"] for k, v in base["formations"].items()},
+                         {k: v["predicted_starting_xi"] for k, v in again["formations"].items()})
+        self.assertEqual(base["free"].formation, again["free"].formation)
 
 
 if __name__ == "__main__":

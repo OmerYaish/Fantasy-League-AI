@@ -218,7 +218,9 @@ python -m app.cli evaluate-squads ..\freezes\<freeze file> --expected-sha <paylo
 ```
 
 `evaluate-squads` (read-only) builds each frozen model's best **legal** squad with an exact MILP and
-scores it bonus-free with automatic substitutions; see [docs/squad-optimization.md](docs/squad-optimization.md).
+scores it bonus-free with automatic substitutions, validating the free formation against all seven fixed
+formations; see [docs/squad-optimization.md](docs/squad-optimization.md) and the matchday 5 results in
+[docs/md5-squad-evaluation.md](docs/md5-squad-evaluation.md).
 
 ## Prospective Results
 

@@ -102,6 +102,29 @@ def rules_for_round(season_id: int, round_id: int, season_budget: int | float | 
     raise SquadRulesUnavailable(f"round {round_id} of season {season_id} has no verified stage; pass the stage and budget explicitly")
 
 
+def resolve_round_rules(season_id: int, round_id: int, season_budget: int | float | None,
+                        stage: Stage | None = None, budget: int | float | None = None,
+                        league_phase_rounds: dict[int, frozenset[int]] | None = None) -> SquadRules:
+    """Rules for a round, from verified data or an explicit operator choice, never guessed:
+    - no explicit stage: the round must be a verified league-phase round (season budget unless `budget` is given);
+    - explicit stage: refused if it contradicts a verified league-phase round; a non-league stage needs an
+      explicit budget, because stage budgets beyond the league phase are not in the stored rules."""
+    if league_phase_rounds is None:
+        from app.services.transfers import VERIFIED_LEAGUE_PHASE_ROUNDS
+        league_phase_rounds = VERIFIED_LEAGUE_PHASE_ROUNDS
+    verified_league = round_id in league_phase_rounds.get(season_id, frozenset())
+    if stage is None:
+        rules = rules_for_round(season_id, round_id, season_budget, league_phase_rounds)
+        return rules if budget is None else rules_for_stage(rules.stage, budget)
+    if verified_league and stage != Stage.LEAGUE_PHASE:
+        raise SquadRulesUnavailable(f"round {round_id} is a verified league-phase round, not {stage.value}")
+    if stage == Stage.LEAGUE_PHASE:
+        return rules_for_stage(stage, budget if budget is not None else season_budget)
+    if budget is None:
+        raise SquadRulesUnavailable(f"stage {stage.value} needs an explicit budget (not in the stored season rules)")
+    return rules_for_stage(stage, budget)
+
+
 @dataclass(frozen=True)
 class Candidate:
     player_id: int
@@ -157,9 +180,22 @@ def validate_candidates(candidates: Iterable[Candidate]) -> list[Candidate]:
     return sorted(out, key=lambda c: c.player_id)
 
 
-def _model(cands: list[Candidate], rules: SquadRules):
-    """Variables: x[0:n] = starter, x[n:2n] = substitute (binary). Returns (A, lower, upper)."""
+def legal_formations(rules: SquadRules) -> list[tuple[int, int, int]]:
+    """Every (DEF, MID, FWD) starting line allowed by the rules (seven under Sport5's lines)."""
+    gk = rules.line("GK")[0]
+    ranges = [range(rules.line(p)[0], rules.line(p)[1] + 1) for p in POSITIONS[1:]]
+    return [f for f in ((d, m, w) for d in ranges[0] for m in ranges[1] for w in ranges[2]) if gk + sum(f) == rules.starters]
+
+
+def formation_name(formation: tuple[int, int, int]) -> str:
+    return "-".join(str(v) for v in formation)
+
+
+def _model(cands: list[Candidate], rules: SquadRules, formation: tuple[int, int, int] | None = None):
+    """Variables: x[0:n] = starter, x[n:2n] = substitute (binary). Returns (A, lower, upper).
+    The starting lines are ranges (any legal formation); `formation` pins DEF/MID/FWD for validation only."""
     n = len(cands)
+    fixed = {} if formation is None else dict(zip(POSITIONS[1:], formation))
     rows, lo, hi = [], [], []
 
     def add(coeffs: dict[int, float], low: float, high: float):
@@ -175,7 +211,7 @@ def _model(cands: list[Candidate], rules: SquadRules):
     add({i: 1 for i in range(n)}, rules.starters, rules.starters)
     for p in POSITIONS:
         idx = [i for i, c in enumerate(cands) if c.position == p]
-        low, high = rules.line(p)
+        low, high = (fixed[p], fixed[p]) if p in fixed else rules.line(p)
         add({i: 1 for i in idx}, low, high)
         add({n + i: 1 for i in idx}, BENCH_PER_POSITION, BENCH_PER_POSITION)
     cost = {i: c.price for i, c in enumerate(cands)}
@@ -193,13 +229,17 @@ def _solve(c_vec, A, lo, hi, n2):
     return res
 
 
-def optimize_squad(candidates: Iterable[Candidate], rules: SquadRules) -> Squad:
-    """The exact optimum of the lexicographic objective described in the module docstring."""
+def optimize_squad(candidates: Iterable[Candidate], rules: SquadRules, formation: tuple[int, int, int] | None = None) -> Squad:
+    """The exact optimum of the lexicographic objective described in the module docstring. The formation is
+    free (chosen by the objective) unless `formation` = (DEF, MID, FWD) pins it, which is used to validate that
+    the free optimum equals the best of the separately optimized legal formations."""
     cands = validate_candidates(candidates)
     n = len(cands)
     if n == 0:
         raise SquadInfeasible("no candidates")
-    A, lo, hi = _model(cands, rules)
+    if formation is not None and tuple(formation) not in legal_formations(rules):
+        raise ValueError(f"illegal formation {formation}")
+    A, lo, hi = _model(cands, rules, formation)
     pred = np.array([c.predicted for c in cands])
     zeros = np.zeros(n)
     stages = []
@@ -245,7 +285,8 @@ def optimize_squad(candidates: Iterable[Candidate], rules: SquadRules) -> Squad:
         cost=sum(c.price for c in starters + bench), budget=rules.budget, club_counts=clubs,
         predicted_starting_xi=round(sum(c.predicted for c in starters), 6), predicted_bench=round(sum(c.predicted for c in bench), 6),
         rules=rules, solver={"method": "scipy.optimize.milp (HiGHS), lexicographic, mip_rel_gap=0", "stages": stages,
-                             "candidates": n, "optimal": True},
+                             "candidates": n, "optimal": True,
+                             "formation_constraint": "free" if formation is None else formation_name(tuple(formation))},
     )
     problems = check_squad(squad, {c.player_id: c for c in cands})
     if problems:
@@ -283,6 +324,43 @@ def check_squad(squad: Squad, candidates: dict[int, Candidate]) -> list[str]:
     if squad.captain_id not in starters or squad.vice_captain_id not in starters or squad.captain_id == squad.vice_captain_id:
         problems.append("captain/vice must be two different starters")
     return problems
+
+
+def formation_scan(candidates: Iterable[Candidate], rules: SquadRules) -> dict:
+    """Validation: the free optimum next to a separately optimized squad for every legal formation.
+
+    `consistent` holds when the free XI optimum equals the best fixed-formation XI optimum within the
+    stage-locking tolerance and the free formation is one of the formations attaining it. Formations within the
+    tolerance of the best are reported as `tied`; the bench policy, then the lowest player ids, chose among them.
+    """
+    cands = validate_candidates(candidates)
+    free = optimize_squad(cands, rules)
+    rows = {}
+    for f in legal_formations(rules):
+        name = formation_name(f)
+        try:
+            sq = optimize_squad(cands, rules, f)
+            rows[name] = {"feasible": True, "squad": sq, "predicted_starting_xi": sq.predicted_starting_xi,
+                          "predicted_bench": sq.predicted_bench, "cost": sq.cost,
+                          "status": "optimal" if all(st["status"] == 0 for st in sq.solver["stages"]) else "not optimal"}
+        except SquadInfeasible as exc:
+            rows[name] = {"feasible": False, "squad": None, "predicted_starting_xi": None, "predicted_bench": None,
+                          "cost": None, "status": f"infeasible: {exc}"}
+    feasible = {k: v for k, v in rows.items() if v["feasible"]}
+    best = max((v["predicted_starting_xi"] for v in feasible.values()), default=None)
+    tol = TOLERANCE * max(1.0, abs(best)) if best is not None else 0.0
+    for v in rows.values():
+        v["difference_from_best"] = None if not v["feasible"] else v["predicted_starting_xi"] - best
+    tied = sorted(k for k, v in feasible.items() if best - v["predicted_starting_xi"] <= tol)
+    consistent = best is not None and abs(free.predicted_starting_xi - best) <= tol and free.formation in tied
+    if len(tied) == 1:
+        verdict = "strict optimum"
+    else:
+        verdict = "tied on predicted XI; chosen by the bench policy then the lowest player ids"
+    return {"free": free, "formations": rows, "best_predicted_starting_xi": best, "tolerance": tol,
+            "tied_formations": tied, "consistent": consistent, "verdict": verdict,
+            "runner_up_gap": (best - max((v["predicted_starting_xi"] for k, v in feasible.items() if k not in tied), default=best))
+                             if best is not None else None}
 
 
 @dataclass(frozen=True)

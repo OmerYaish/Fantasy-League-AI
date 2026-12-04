@@ -14,7 +14,7 @@
                                       freeze predictions before the transfer deadline (writes a file only)
     python -m app.cli evaluate-freeze FILE [--expected-sha SHA] [--json PATH]
                                       score a freeze after its matchday (read-only)
-    python -m app.cli evaluate-squads FILE [--expected-sha SHA] [--json PATH]
+    python -m app.cli evaluate-squads FILE [--expected-sha SHA] [--json PATH] [--stage STAGE --budget N]
                                       best legal bonus-free squad per frozen model, scored with the results (read-only)
     python -m app.cli sync-uefa [--snapshot PATH] [--dry-run]
                                       import UEFA ten-season club coefficients for the current Sport5 teams
@@ -81,7 +81,7 @@ from app.prediction.freeze import (
     write_freeze,
 )
 from app.prediction.squad_evaluation import evaluate_freeze_squads
-from app.prediction.squad_optimizer import SquadRulesUnavailable
+from app.prediction.squad_optimizer import SquadRulesUnavailable, Stage
 from app.services.deadlines import DeadlineUnverifiable, now_utc, season_round_deadline
 
 DEFAULT_UEFA_SNAPSHOT = Path(__file__).resolve().parents[1] / "data" / "uefa" / "ten_year_club_coefficients_2027.json"
@@ -561,7 +561,8 @@ async def run_evaluate_freeze(path: Path, expected_sha: str | None, json_path: P
     return 0
 
 
-async def run_evaluate_squads(path: Path, expected_sha: str | None, json_path: Path | None) -> int:
+async def run_evaluate_squads(path: Path, expected_sha: str | None, json_path: Path | None,
+                              stage: str | None = None, budget: int | None = None) -> int:
     """Read-only: the best legal bonus-free squad of each frozen model, scored with the verified results."""
     mongo = create_client(settings)
     if mongo is None:
@@ -570,7 +571,7 @@ async def run_evaluate_squads(path: Path, expected_sha: str | None, json_path: P
     repo = FantasyRepository(mongo[settings.mongodb_database])
     try:
         document = load_freeze(path, expected_sha)
-        report = await evaluate_freeze_squads(repo, document, now_utc())
+        report = await evaluate_freeze_squads(repo, document, now_utc(), Stage(stage) if stage else None, budget)
     except (FreezeError, DeadlineUnverifiable, DatasetLeakageError, SquadRulesUnavailable) as exc:
         print(f"Squad evaluation refused: {exc}", file=sys.stderr)
         return 1
@@ -661,6 +662,9 @@ def main(argv: list[str] | None = None) -> int:
     sq.add_argument("file", type=Path)
     sq.add_argument("--expected-sha", help="payload_sha256 recorded externally at freeze time")
     sq.add_argument("--json", type=Path, help="write the report to a new local file")
+    sq.add_argument("--stage", choices=[s.value for s in Stage],
+                    help="tournament stage for a round without a verified stage (sets the club limit); never guessed")
+    sq.add_argument("--budget", type=int, help="squad budget for that stage (required for non-league stages)")
     mg = commands.add_parser("migrate-round-entries", help="record per-round entries of teams saved before Step 17D.5")
     mg.add_argument("--dry-run", action="store_true", help="list exactly what would be written; writes nothing")
     commands.add_parser("rounds-check", help="read-only: schedule verification and stage-rule readiness")
@@ -674,7 +678,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "evaluate-freeze":
         return asyncio.run(run_evaluate_freeze(args.file, args.expected_sha, args.json, args.allow_version_mismatch))
     if args.command == "evaluate-squads":
-        return asyncio.run(run_evaluate_squads(args.file, args.expected_sha, args.json))
+        return asyncio.run(run_evaluate_squads(args.file, args.expected_sha, args.json, args.stage, args.budget))
     if args.command == "backtest-gradient":
         seasons = [int(s) for s in args.seasons.split(",")] if args.seasons else None
         return asyncio.run(run_gradient_evaluation_command(args.allow_retrospective_positions, seasons, args.top_k, args.json))
