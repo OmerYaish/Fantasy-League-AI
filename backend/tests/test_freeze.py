@@ -16,6 +16,7 @@ from app.repositories.fantasy import FantasyRepository
 from app.services import deadlines
 from app.services.deadlines import DeadlineUnverifiable, from_sport5, round_deadline, to_sport5_naive
 from app.services.prediction_dataset import build_dataset, load_inputs
+from app.services.sport5_selection import RULE_VERSION, statuses_checksum
 from tests.db.fake_mongo import FakeDatabase
 from tests.db.test_sync import BEFORE_DEADLINE, docs, sync_fake
 from tests.ingestion.payloads import CURRENT_ROUND, FakeSport5, envelope, teams_and_players
@@ -97,7 +98,17 @@ def make_db(capture_at=None, legacy_at=None, stored_feature_rounds=(R1, R2), sto
         db.prediction_features.docs.append({"_id": i + 1, **r})
     for i, t in enumerate(x for x in build.targets if x["round_id"] in stored_target_rounds):
         db.prediction_targets.docs.append({"_id": i + 1, **t})
+    approve_selection(db, {pid for pids in PLAYERS.values() for pid in pids})
     return db
+
+
+def approve_selection(db, selectable, hidden=(99,)):
+    """The season's approved Sport5 selection, approved long before the freeze (its age never matters)."""
+    doc = {"_id": "sel", "season_id": S, "round_id": R1, "captured_at": datetime(2025, 1, 1), "rule_version": RULE_VERSION,
+           "selectable_ids": sorted(selectable), "not_in_roster_ids": sorted(hidden), "club_not_in_round_ids": [],
+           "snapshot_id": "approved", "source": "test", "written_by": "test", "counts": {}}
+    doc["statuses_sha256"] = statuses_checksum(doc)
+    db.sport5_selection.docs[:] = [doc]
 
 
 async def _build(db):
@@ -221,18 +232,29 @@ class FreezeTest(unittest.TestCase):
     def setUp(self):
         self.db = make_db(capture_at=CAPTURED)
 
-    def test_new_predictions_cover_only_selectable_players(self):
-        # Season eligibility: player 21 is not verified for the official UEFA lists, the rest are.
+    def test_new_predictions_follow_the_approved_sport5_selection_not_uefa_registration(self):
+        # The approved selection (years old) hides club D's players; UEFA evidence that 21 is not registered is ignored.
+        approve_selection(self.db, {10, 11, 20, 21, 30, 31}, hidden=(40, 41, 99))
         self.db.player_eligibility.docs[:] = [
             {"_id": pid, "season_id": S, "player_id": pid, "status": "not_verified" if pid == 21 else "verified_registered",
              "selectable": pid != 21, "refresh_id": "r1"} for pids in PLAYERS.values() for pid in pids]
         p = freeze_payload(self.db)
-        self.assertIn({"player_id": 21, "team_id": B, "reason": "not_registered"}, p["population"]["excluded"])
-        self.assertEqual(p["population"]["eligible"], 7)
-        self.assertEqual(p["population"]["registration"], {"enforced": True, "refresh_ids": ["r1"]})
+        excluded = {e["player_id"]: e["reason"] for e in p["population"]["excluded"]}
+        self.assertEqual(excluded, {99: "stale_pool_entry", 40: "not_selectable_in_sport5", 41: "not_selectable_in_sport5"})
+        self.assertEqual(p["population"]["eligible"], 6)
+        self.assertEqual((p["population"]["selection"]["snapshot_id"], p["population"]["selection"]["selectable"]), ("approved", 6))
         for block in p["models"].values():
-            self.assertNotIn(21, [r["player_id"] for r in block["predictions"]])
-        self.assertIn(21, {t["player_id"] for t in self.db.prediction_targets.docs})  # training history untouched
+            self.assertIn(21, [r["player_id"] for r in block["predictions"]])
+            self.assertNotIn(40, [r["player_id"] for r in block["predictions"]])
+        self.assertIn(40, {t["player_id"] for t in self.db.prediction_targets.docs})  # training history untouched
+
+    def test_missing_or_corrupt_selection_refuses_to_freeze(self):
+        self.db.sport5_selection.docs[0]["selectable_ids"].append(12345)  # tampered
+        with self.assertRaisesRegex(fz.FreezeError, "checksum"):
+            freeze_payload(self.db)
+        self.db.sport5_selection.docs[:] = []
+        with self.assertRaisesRegex(fz.FreezeError, "missing"):
+            freeze_payload(self.db)
 
     def test_freeze_contents(self):
         p = freeze_payload(self.db)

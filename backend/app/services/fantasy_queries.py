@@ -17,6 +17,7 @@ from app.models.fantasy import (
 from app.repositories.fantasy import FantasyRepository
 from app.services.match_details import build_match_detail
 from app.services.portraits import PortraitStore
+from app.services.sport5_selection import SelectionUnavailable
 
 
 class DataNotSyncedError(Exception):
@@ -39,18 +40,26 @@ class FantasyQueries:
 
     async def players(self, team_id: int | None = None, position: PositionName | None = None,
                       include_unavailable: bool = False) -> list[Player]:
-        """The active player pool: only selectable players (verified for the official UEFA List A/B once the
-        season's eligibility is applied). `include_unavailable` is the explicit historical/admin view: every
-        stored pool player, each marked with its eligibility."""
-        season_id = (await self.current_season()).id
-        players = await self._repo.players(season_id, team_id=team_id, position=position)
-        eligibility = await self._repo.eligibility(season_id)
+        """The active player pool: exactly the players selectable in the season's approved Sport5 selection
+        snapshot. Raises SelectionUnavailable while that snapshot is missing or invalid (never "everyone").
+        `include_unavailable` is the explicit historical/admin view: every stored pool player, each marked with its
+        selection status."""
+        season = await self.current_season()
+        players = await self._repo.players(season.id, team_id=team_id, position=position)
+        selection = await self._repo.selection(season)
         if not include_unavailable:
-            players = [p for p in players if eligibility.is_selectable(p.id)]
-        stats = await self._repo.season_stats(season_id)
-        portraits = self._portrait_urls(season_id)
+            if not selection.available:
+                raise SelectionUnavailable(selection.problem or "missing")
+            players = [p for p in players if selection.is_selectable(p.id)]
+        registration = await self._repo.eligibility(season.id)
+        stats = await self._repo.season_stats(season.id)
+        portraits = self._portrait_urls(season.id)
         return [p.model_copy(update={"season_stats": stats.get(p.id), "portrait_url": portraits.get(p.id),
-                                     **eligibility.api_fields(p.id)}) for p in players]
+                                     **selection.api_fields(p.id), **registration.api_fields(p.id)}) for p in players]
+
+    async def selection(self) -> dict:
+        """Source, round, capture time and freshness of the selection snapshot the player list is based on."""
+        return (await self._repo.selection(await self.current_season())).meta()
 
     def _portrait_urls(self, season_id: int) -> dict[int, str]:
         return self._portraits.urls(season_id) if self._portraits is not None else {}
@@ -103,10 +112,12 @@ class FantasyQueries:
                 m = m.model_copy(update={"opponent_team_id": opponent})
             matches.append(m)
         upcoming = await self.fixtures(team_id=player.team_id, upcoming=True)
-        eligibility = await self._repo.eligibility(season.id)  # details stay readable for every stored player
+        # Details stay readable for every stored player, selectable or not.
+        selection = await self._repo.selection(season)
+        registration = await self._repo.eligibility(season.id)
         return PlayerDetail(
             player=player.model_copy(update={"season_stats": stats, "portrait_url": self._portrait_urls(season.id).get(player.id),
-                                             **eligibility.api_fields(player.id)}),
+                                             **selection.api_fields(player.id), **registration.api_fields(player.id)}),
             statistics=PlayerStatistics(
                 official_points=player.official_points,
                 appearances=stats.appearances if stats else None,

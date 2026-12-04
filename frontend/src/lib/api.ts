@@ -46,8 +46,17 @@ export interface SavedTeamDto {
   created_at: string;
   updated_at: string;
   unavailable_player_ids: number[];
-  /** Saved players not verified for UEFA's official List A/B: kept in the squad, but cannot be added again. */
-  ineligible_player_ids?: number[];
+  /** Saved players Sport5's team builder no longer offers: kept in the squad, but cannot be added again. */
+  unselectable_player_ids?: number[];
+}
+
+/** The approved Sport5 selection behind the player list. It never expires; while it is missing or invalid
+ * (`available: false`, with `error`) no player can be newly added. `captured_at` is informational only. */
+export interface SelectionMetaDto {
+  available: boolean;
+  error: string | null;
+  round_id: number | null;
+  captured_at: string | null;
 }
 
 /** The user's last locked squad (the transfer baseline), as the server reports it. */
@@ -79,6 +88,7 @@ export interface TeamResponse {
   team: SavedTeamDto | null;
   window: SquadWindowDto;
   transfers: TransfersDto;
+  selection?: SelectionMetaDto;
 }
 
 export interface WindowResponse {
@@ -164,7 +174,8 @@ export const api = {
   teams: (signal?: AbortSignal) => getJson<Team[]>("/api/teams", signal),
   fixtures: (signal?: AbortSignal) => getJson<Fixture[]>("/api/fixtures", signal),
   players: (signal?: AbortSignal) => getJson<Player[]>("/api/players", signal),
-  /** Every stored pool player, each marked `selectable`, so saved squads render; only selectable ones may be added. */
+  /** Every stored pool player, each marked `selectable` by Sport5's team builder, so saved squads render; only
+   * selectable ones are offered for adding. */
   squadPlayers: (signal?: AbortSignal) => getJson<Player[]>("/api/players?include_unavailable=true", signal),
   player: (id: number, signal?: AbortSignal) => getJson<PlayerDetail>(`/api/players/${id}`, signal),
   match: (id: number, signal?: AbortSignal) => getJson<MatchDetail>(`/api/fixtures/${id}`, signal),

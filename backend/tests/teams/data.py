@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any
 
 from app.models.fantasy import Fixture, Player, Round
+from app.services.sport5_selection import statuses_checksum
 from app.services.squad_rules import SquadRules
 
 SHARED_CASES = json.loads((Path(__file__).parents[3] / "shared" / "squad-validation-cases.json").read_text(encoding="utf-8"))
@@ -110,7 +111,9 @@ def swap(sq: dict[str, Any], old: int, new: int) -> dict[str, Any]:
 
 
 def seed(db: Any, fixtures: list[Fixture] | None = None, players: dict[int, Player] | None = None,
-         season_rounds: list[Round] | None = None) -> None:
+         season_rounds: list[Round] | None = None, selectable: set[int] | None = None) -> None:
+    """`selectable`: the approved Sport5 selection snapshot's selectable players (default: every seeded player).
+    The snapshot is dated 2026-01-01: its age never matters."""
     rules = {"starting_budget": 120000000.0, "starters": 11, "reserves": 4, "max_players_per_team": 2,
              "substitutions_per_round": 3, "bonus_types": {},
              "positions": [{"position": p, "position_code": c, "name": p, "min_starters": lo, "max_starters": hi,
@@ -125,3 +128,17 @@ def seed(db: Any, fixtures: list[Fixture] | None = None, players: dict[int, Play
                               for f in (fixtures if fixtures is not None else scheduled_fixtures())]
     db["players"].docs[:] = [{"_id": p.id, "season_id": SEASON_ID, "in_pool": True, **p.model_dump(exclude={"portrait_url", "season_stats"})}
                              for p in (players or shared_players()).values()]
+    pool = sorted((players or shared_players()))
+    chosen = sorted(set(pool) if selectable is None else selectable)
+    db["sport5_selection"].docs[:] = [{
+        "_id": "selection", "season_id": SEASON_ID, "round_id": (season_rounds or rounds())[0].id,
+        "captured_at": datetime(2026, 1, 1), "rule_version": "sport5_team_builder_v1", "source": "test", "written_by": "test",
+        "selectable_ids": chosen, "not_in_roster_ids": [p for p in pool if p not in chosen], "club_not_in_round_ids": [],
+        "counts": {}, "snapshot_id": "test"}]
+    approve(db)
+
+
+def approve(db: Any) -> None:
+    """Recompute the seeded snapshot's checksum after a test edits its id lists (a valid, approved snapshot)."""
+    for doc in db["sport5_selection"].docs:
+        doc["statuses_sha256"] = statuses_checksum(doc)

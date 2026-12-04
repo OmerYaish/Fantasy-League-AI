@@ -113,7 +113,7 @@ class PlayersTest(unittest.TestCase):
         self.assertEqual(forward.official_stats["MinutesPlayed"].count, 90)
         self.assertEqual(forward.official_stats["CleanGames"].points, 0)  # keys outside Sport5's name list kept
         self.assertEqual(forward.last_round.round_id, PREVIOUS_ROUND)
-        self.assertEqual(forward.missing_status_code, 2)
+        self.assertEqual(forward.missing_status_code, 0)
         self.assertIsNone(forward.shirt_number)
 
     def test_zero_points_differs_from_missing_stats(self):

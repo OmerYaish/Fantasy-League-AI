@@ -193,7 +193,9 @@ class FakeCollection:
         result = _Result()
         for doc in [d for d in self.docs if _matches(d, query)]:
             result.matched_count += 1
-            updated = {**doc, **update["$set"]}
+            updated = {**doc, **update.get("$set", {})}
+            for key in update.get("$unset", {}):
+                updated.pop(key, None)
             if updated != doc:
                 result.modified_count += 1
             self._replace(doc, updated)

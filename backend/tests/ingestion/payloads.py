@@ -136,7 +136,8 @@ def team(team_id: int) -> dict[str, Any]:
     return {"id": team_id, "name": f"Team {team_id}", "teamLogoPath": None, "teamShirtPath": "shirt.png", "teamPageLink": ""}
 
 
-def player(player_id: int, team_id: int, position: int, season_points: int | None, starts: int = 1) -> dict[str, Any]:
+def player(player_id: int, team_id: int, position: int, season_points: int | None, starts: int = 1,
+           missing_status: int = 0) -> dict[str, Any]:
     """Season stats (when season_points is given) record `starts` full-match starts."""
     has_stats = season_points is not None
     return {
@@ -149,7 +150,7 @@ def player(player_id: int, team_id: int, position: int, season_points: int | Non
         "imagePath": "img.png",
         "injuredStatus": 0,
         "expelledStatus": 0,
-        "missingStatus": 2,
+        "missingStatus": missing_status,  # 0 Playing (shown by Sport5), 2 NotInRoster (hidden)
         "lastRoundPlayerStats": (
             {"roundId": PREVIOUS_ROUND, "points": season_points, "seasonPoints": 0, "statsData": stats_data()}
             if has_stats

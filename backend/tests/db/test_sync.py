@@ -37,6 +37,16 @@ def sync_fake(db: FakeDatabase, fake: FakeSport5 | None = None, synced_at: datet
     return asyncio.run(sync(source, FantasyRepository(db), synced_at, max_detail_requests, detail_delay=0, clock=clock))
 
 
+def approve_selection(db: FakeDatabase, captured_at: datetime = T1) -> dict:
+    """Test stand-in for an applied manual selection refresh: approve Sport5's rule over the synced pool."""
+    from app.services.sport5_selection import SELECTION, snapshot_document
+    season = db["seasons"].docs[-1]
+    doc = snapshot_document(season["id"], season["current_round_id"], captured_at,
+                            [d for d in db["players"].docs if d.get("in_pool")], db["fixtures"].docs, "test", "test")
+    db[SELECTION].docs[:] = [{"_id": "approved", **doc}]
+    return doc
+
+
 def docs(db: FakeDatabase, name: str) -> list[dict]:
     return db[name].docs
 

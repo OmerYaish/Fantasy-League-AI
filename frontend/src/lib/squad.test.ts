@@ -190,12 +190,12 @@ describe("captain and vice-captain", () => {
   });
 });
 
-describe("registration eligibility", () => {
-  it("never adds a player who is not verified for the official UEFA lists", () => {
-    const unverified = { ...player("GK"), selectable: false, eligibility_status: "not_verified" };
-    const res = addPlayer(EMPTY_SQUAD, PITCH("GK"), unverified, pool([unverified]), RULES);
+describe("Sport5 selectability", () => {
+  it("never adds a player Sport5's team builder does not offer", () => {
+    const hidden = { ...player("GK"), selectable: false, selection_status: "not_in_roster", uefa_registration_status: "verified_registered" };
+    const res = addPlayer(EMPTY_SQUAD, PITCH("GK"), hidden, pool([hidden]), RULES);
     expect(res.ok).toBe(false);
-    const verified = { ...player("GK"), selectable: true, eligibility_status: "verified_registered" };
-    expect(addPlayer(EMPTY_SQUAD, PITCH("GK"), verified, pool([verified]), RULES).ok).toBe(true);
+    const offered = { ...player("GK"), selectable: true, selection_status: "selectable", uefa_registration_status: "not_verified" };
+    expect(addPlayer(EMPTY_SQUAD, PITCH("GK"), offered, pool([offered]), RULES).ok).toBe(true);
   });
 });

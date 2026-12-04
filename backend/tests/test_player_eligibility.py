@@ -29,7 +29,7 @@ from app.services.player_eligibility import (
     write_revert,
 )
 from tests.db.fake_mongo import FakeDatabase
-from tests.db.test_sync import docs, sync_fake
+from tests.db.test_sync import approve_selection, docs, sync_fake
 from tests.ingestion.payloads import SEASON_ID
 
 SEASON = 12
@@ -123,11 +123,11 @@ class StatusTest(PlanTestBase):
 
     def test_eligibility_reads(self):
         unrestricted = Eligibility(SEASON, {})
-        self.assertTrue(unrestricted.is_selectable(1) and unrestricted.status(1) is None)
+        self.assertTrue(unrestricted.is_registered(1) and unrestricted.status(1) is None)
         e = Eligibility(SEASON, {1: {"status": VERIFIED_REGISTERED, "selectable": True},
                                  2: {"status": CONFLICTING_EVIDENCE, "selectable": False},
                                  3: {"status": NOT_VERIFIED, "selectable": True}})  # an inconsistent flag never makes a player selectable
-        self.assertEqual(e.selectable_ids([1, 2, 3, 4]), [1])
+        self.assertEqual(e.registered_ids([1, 2, 3, 4]), [1])
         self.assertEqual(e.status(4), NOT_VERIFIED)  # no decision yet: unavailable by default
 
 
@@ -142,7 +142,7 @@ class ApplyTest(PlanTestBase):
         self.assertTrue(result["validation"]["ok"], result)
         self.assertEqual(self.snapshot(), before)  # no player, stat, squad or exclusion touched or deleted
         e = asyncio.run(load_eligibility(self.db, SEASON))
-        self.assertEqual(e.selectable_ids([p for p, _, _ in PLAYERS]), [1440, 7327])
+        self.assertEqual(e.registered_ids([p for p, _, _ in PLAYERS]), [1440, 7327])
         [log] = self.db.maintenance_log.docs
         self.assertEqual((log["action"], log["refresh_id"]), ("player_eligibility_apply", self.plan.refresh_id))
 
@@ -150,7 +150,7 @@ class ApplyTest(PlanTestBase):
         self.db.players.docs.append({"_id": 999, "season_id": SEASON, "id": 555, "team_id": CLUB, "name": "חדש", "in_pool": True})
         result = asyncio.run(apply_plan(self.db, self.plan))
         self.assertEqual(result["new_players_default_unavailable"], [555])
-        self.assertFalse(asyncio.run(load_eligibility(self.db, SEASON)).is_selectable(555))
+        self.assertFalse(asyncio.run(load_eligibility(self.db, SEASON)).is_registered(555))
 
     def test_apply_refuses_changed_identity_inputs_or_eligibility(self):
         self.db.players.docs[0]["team_id"] = 999
@@ -189,17 +189,19 @@ def eligibility_doc(i, pid, status=VERIFIED_REGISTERED):
 
 
 class SyncTest(unittest.TestCase):
-    def test_sync_updates_every_player_but_never_eligibility(self):
+    def test_sync_updates_every_player_but_never_uefa_evidence(self):
         db = FakeDatabase()
         db[ELIGIBILITY].docs += [eligibility_doc(1, 10), eligibility_doc(2, 11, NOT_VERIFIED)]
         before = [dict(d) for d in db[ELIGIBILITY].docs]
         summary = sync_fake(db)
         self.assertEqual(sorted(p["id"] for p in docs(db, "players")), [10, 11, 12, 20])  # raw Sport5 data still stored
-        self.assertEqual(db[ELIGIBILITY].docs, before)  # no Sport5 field can make a player selectable
-        self.assertTrue(all("selectable" not in p and "eligibility_status" not in p for p in docs(db, "players")))
-        self.assertEqual(summary.new_unverified, [12, 20])  # new Sport5 players: unavailable by default
-        self.assertEqual(summary.unverified_players, 3)
-        self.assertEqual(asyncio.run(load_eligibility(db, SEASON_ID)).selectable_ids([10, 11, 12, 20]), [10])
+        self.assertEqual(db[ELIGIBILITY].docs, before)  # UEFA evidence is never overwritten by a sync
+        self.assertTrue(all(not {"selectable", "selection_status", "uefa_registration_status"} & set(p)
+                            for p in docs(db, "players")))
+        approve_selection(db)
+        summary = sync_fake(db)
+        self.assertEqual(summary.uefa_unregistered_selectable, 3)  # reported only: Sport5 decides selectability
+        self.assertEqual(asyncio.run(load_eligibility(db, SEASON_ID)).registered_ids([10, 11, 12, 20]), [10])
 
     def test_excluded_player_is_not_brought_back(self):
         db = FakeDatabase()
@@ -213,32 +215,36 @@ class SyncTest(unittest.TestCase):
         db = FakeDatabase()
         db[ELIGIBILITY].docs.append({**eligibility_doc(1, 10), "season_id": SEASON_ID + 1})
         summary = sync_fake(db)
-        self.assertEqual((summary.unverified_players, summary.new_unverified), (0, []))
-        self.assertTrue(asyncio.run(load_eligibility(db, SEASON_ID)).is_selectable(20))
+        self.assertEqual(summary.uefa_unregistered_selectable, 0)
+        self.assertTrue(asyncio.run(load_eligibility(db, SEASON_ID)).is_registered(20))
 
 
 class ApiTest(unittest.TestCase):
     def setUp(self):
         self.db = FakeDatabase()
         sync_fake(self.db)
+        approve_selection(self.db)
         previous = getattr(app.state, "db", None)
         app.state.db = self.db
         self.addCleanup(setattr, app.state, "db", previous)
         self.api = TestClient(app)
 
-    def test_unrestricted_until_a_refresh_is_applied(self):
+    def test_without_uefa_records_the_evidence_is_empty(self):
         body = self.api.get("/api/players").json()
         self.assertEqual([p["id"] for p in body], [10, 11, 12, 20])
-        self.assertEqual({(p["selectable"], p["eligibility_status"]) for p in body}, {(True, None)})
+        self.assertEqual({(p["selectable"], p["selection_status"], p["uefa_registration_status"]) for p in body},
+                         {(True, "selectable", None)})
 
-    def test_active_list_has_only_selectable_players_history_stays_readable(self):
+    def test_uefa_evidence_is_informational_and_never_filters(self):
         self.db[ELIGIBILITY].docs += [eligibility_doc(1, 10), eligibility_doc(2, 11, CONFLICTING_EVIDENCE)]
-        self.assertEqual([p["id"] for p in self.api.get("/api/players").json()], [10])
-        everyone = self.api.get("/api/players", params={"include_unavailable": "true"}).json()
-        self.assertEqual({p["id"]: p["eligibility_status"] for p in everyone},
+        body = self.api.get("/api/players").json()
+        self.assertEqual([p["id"] for p in body], [10, 11, 12, 20])  # Sport5 offers all four
+        self.assertEqual({p["id"]: p["uefa_registration_status"] for p in body},
                          {10: VERIFIED_REGISTERED, 11: CONFLICTING_EVIDENCE, 12: NOT_VERIFIED, 20: NOT_VERIFIED})
-        detail = self.api.get("/api/players/11").json()  # history of an unavailable player stays accessible
-        self.assertEqual((detail["player"]["selectable"], detail["statistics"]["official_points"] is not None), (False, True))
+        self.assertTrue(all(p["selectable"] for p in body))
+        detail = self.api.get("/api/players/11").json()
+        self.assertEqual((detail["player"]["selectable"], detail["player"]["uefa_registration_status"]),
+                         (True, CONFLICTING_EVIDENCE))
 
 
 class DeprecatedCleanupTest(unittest.TestCase):
@@ -261,8 +267,8 @@ class DeprecatedCleanupTest(unittest.TestCase):
             asyncio.run(restore_backup(db, read_backup(path), apply=True))
         self.assertEqual([p["id"] for p in db.players.docs], [77])
         self.assertEqual(db.player_exclusions.docs, [])
-        self.assertEqual(len(db[ELIGIBILITY].docs), 1)  # still enforced: the restored player has no decision, so unavailable
-        self.assertFalse(asyncio.run(load_eligibility(db, SEASON)).is_selectable(77))
+        self.assertEqual(len(db[ELIGIBILITY].docs), 1)  # UEFA evidence untouched: the restored player has no record
+        self.assertFalse(asyncio.run(load_eligibility(db, SEASON)).is_registered(77))
 
 
 if __name__ == "__main__":

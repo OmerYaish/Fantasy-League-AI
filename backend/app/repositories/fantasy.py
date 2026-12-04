@@ -27,6 +27,7 @@ from app.models.fantasy import (
     Team,
 )
 from app.services.player_eligibility import Eligibility, load_eligibility
+from app.services.sport5_selection import SELECTION, SELECTION_HISTORY, Sport5Selection, load_selection
 
 M = TypeVar("M", bound=BaseModel)
 
@@ -111,11 +112,16 @@ INDEXES: dict[str, list[IndexModel]] = {
     "player_exclusions": [
         IndexModel([("season_id", ASCENDING), ("player_id", ASCENDING)], unique=True, name="season_player_unique"),
     ],
-    # Season-specific selectability (app.services.player_eligibility), written only by the eligibility refresh.
+    # UEFA List A/B registration evidence (app.services.player_eligibility), written only by the eligibility
+    # refresh. Informational: it never decides selectability.
     "player_eligibility": [
         IndexModel([("season_id", ASCENDING), ("player_id", ASCENDING)], unique=True, name="season_player_unique"),
     ],
     "maintenance_log": [IndexModel([("at", DESCENDING)], name="at")],
+    # Sport5 team-builder selectability (app.services.sport5_selection): one current snapshot per season,
+    # replaced snapshots kept in the history.
+    SELECTION: [IndexModel([("season_id", ASCENDING)], unique=True, name="season_unique")],
+    SELECTION_HISTORY: [IndexModel([("season_id", ASCENDING), ("replaced_at", DESCENDING)], name="season_replaced")],
 }
 
 
@@ -199,13 +205,19 @@ class FantasyRepository:
         return True
 
     async def excluded_player_ids(self, season_id: int) -> set[int]:
-        """Players deleted by the earlier registration cleanup; a sync must not write them back."""
-        docs = await self._db.player_exclusions.find({"season_id": season_id}).to_list(None)
+        """Players deleted by the earlier registration cleanup; a sync must not write them back. Exclusions lifted
+        by the selection migration (`lifted_at`) are kept as records but no longer exclude."""
+        docs = await self._db.player_exclusions.find({"season_id": season_id, "lifted_at": {"$exists": False}}).to_list(None)
         return {d["player_id"] for d in docs}
 
     async def eligibility(self, season_id: int) -> Eligibility:
-        """The season's player eligibility (unrestricted while no refresh has been applied)."""
+        """The season's UEFA registration evidence (informational; never decides selectability)."""
         return await load_eligibility(self._db, season_id)
+
+    async def selection(self, season: Season) -> Sport5Selection:
+        """Who can be picked: the season's approved Sport5 selection snapshot (valid until an explicit refresh;
+        nobody is selectable while it is missing or invalid)."""
+        return await load_selection(self._db, season.id, season.current_round_id)
 
     async def mark_players_left_pool(self, season_id: int, synced_at: datetime) -> int:
         """Flag players missing from the latest pool instead of deleting them."""

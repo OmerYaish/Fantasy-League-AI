@@ -31,6 +31,9 @@ from typing import Any, Iterable
 from app.core.canonical import canonical_json, canonical_sha256, sha256_hex
 from app.services.deadlines import RoundDeadline, from_mongo_utc, sport5_zone, to_sport5_naive
 from app.services.prediction_dataset import build_dataset, load_inputs
+from app.services.sport5_selection import SELECTION, Sport5Selection
+
+NOT_SELECTABLE = "not_selectable_in_sport5"
 
 from .backtest import (
     RESULT_DELAY,
@@ -188,13 +191,17 @@ async def build_freeze(repo, season_id: int, round_index: int, model_names: Iter
         raise FreezeError("the round already has results; it cannot be frozen prospectively")
     check_feature_rows(md.features, md.ref.cutoff_at, bt.dataset_version)
     eligible, excluded_counts = _eligible(md.features, bt.duplicate_identities)
-    # New predictions cover only players selectable this season (official UEFA List A/B, see
-    # app.services.player_eligibility). Training rows and earlier freezes are history and are not filtered.
-    registration = await repo.eligibility(season_id)
-    unregistered = {r["player_id"] for r in eligible if not registration.is_selectable(r["player_id"])}
-    if unregistered:
-        eligible = [r for r in eligible if r["player_id"] not in unregistered]
-        excluded_counts["not_registered"] += len(unregistered)
+    # New predictions cover only players selectable in the season's approved Sport5 selection snapshot
+    # (app.services.sport5_selection), whatever its age; without a valid snapshot no freeze is made. UEFA
+    # registration is not used. Training rows and earlier freezes are history and are not filtered.
+    selection = Sport5Selection(season_id, await repo.document(SELECTION, {"season_id": season_id}))
+    if not selection.available:
+        raise FreezeError(f"no valid approved Sport5 selection for season {season_id} ({selection.problem}); "
+                          "run the selection refresh: python -m app.player_selection")
+    not_selectable = {r["player_id"] for r in eligible if not selection.is_selectable(r["player_id"])}
+    if not_selectable:
+        eligible = [r for r in eligible if r["player_id"] not in not_selectable]
+        excluded_counts[NOT_SELECTABLE] += len(not_selectable)
     training = _training(mds, md, bt)
     check_training(training, md.ref)
     late = [m for m in training.matchdays if m.last_kickoff + RESULT_DELAY > now_local]
@@ -205,7 +212,7 @@ async def build_freeze(repo, season_id: int, round_index: int, model_names: Iter
         raise FreezeError(f"unexpected position sources (retrospective inputs) for players {retro[:5]}")
     eligible_ids = {r["player_id"] for r in eligible}
     excluded = [{"player_id": r["player_id"], "team_id": r["team_id"],
-                 "reason": "not_registered" if r["player_id"] in unregistered
+                 "reason": NOT_SELECTABLE if r["player_id"] in not_selectable
                  else "stale_pool_entry" if r.get("missing_status_code") == 2 else "duplicate_identity"}
                 for r in md.features if r["player_id"] not in eligible_ids]
 
@@ -268,8 +275,9 @@ async def build_freeze(repo, season_id: int, round_index: int, model_names: Iter
                 "max_source_kickoff": r.get("max_source_kickoff"),
             }) for r in sorted(eligible, key=lambda x: x["player_id"])],
             "position_sources": dict(Counter(r.get("position_source") for r in eligible)),
-            "registration": {"enforced": registration.enforced,
-                             "refresh_ids": sorted({d.get("refresh_id") for d in registration.records.values()} - {None})},
+            "selection": {"snapshot_id": selection.snapshot["snapshot_id"], "rule_version": selection.snapshot["rule_version"],
+                          "statuses_sha256": selection.snapshot["statuses_sha256"],
+                          "captured_at": selection.captured_at.isoformat(), "selectable": len(selection.snapshot["selectable_ids"])},
         },
         "models": models,
         "policy": {"strict": True, "retrospective_positions": "never used",

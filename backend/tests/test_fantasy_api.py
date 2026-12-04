@@ -5,7 +5,7 @@ from pymongo.errors import OperationFailure, ServerSelectionTimeoutError
 
 from app.main import app
 from tests.db.fake_mongo import FakeDatabase
-from tests.db.test_sync import sync_fake
+from tests.db.test_sync import approve_selection, sync_fake
 from tests.ingestion.payloads import SEASON_ID, TEAM_A, TEAM_B, TEAM_C
 
 
@@ -19,6 +19,7 @@ class FantasyApiTest(unittest.TestCase):
     def setUp(self):
         self.db = FakeDatabase()
         sync_fake(self.db)
+        approve_selection(self.db)
         self.api = self.use(self.db)
 
     def test_current_season(self):

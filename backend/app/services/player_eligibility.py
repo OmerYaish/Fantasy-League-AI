@@ -56,7 +56,8 @@ def status_for(decision: str, reason: str) -> str:
     return {"confirmed_not_registered": VERIFIED_NOT_REGISTERED, "conflicting_evidence": CONFLICTING_EVIDENCE}.get(reason, NOT_VERIFIED)
 
 
-# ── Read side: used by the API, squad saves, predictions and any future optimizer ─────────────────────
+# ── Read side: UEFA registration evidence. Informational only: selectability is decided by Sport5's team
+# builder (app.services.sport5_selection); nothing may filter, block or rank players with this class. ─────
 
 
 @dataclass(frozen=True)
@@ -75,22 +76,22 @@ class Eligibility:
         rec = self.records.get(player_id)
         return rec["status"] if rec else NOT_VERIFIED
 
-    def is_selectable(self, player_id: int) -> bool:
+    def is_registered(self, player_id: int) -> bool:
+        """Positively matched to the official UEFA List A/B (the stored `selectable` flag of a record is the
+        legacy name of this; it is no longer enforced anywhere)."""
         if not self.enforced:
             return True
         rec = self.records.get(player_id)
         return bool(rec and rec.get("selectable") is True and rec.get("status") in SELECTABLE_STATUSES)
 
-    def selectable_ids(self, player_ids: Iterable[int]) -> list[int]:
-        """The players that may be selected, recommended or predicted for a new round. Every optimizer or
-        recommender must draw its candidates through this (or `is_selectable`)."""
-        return [pid for pid in player_ids if self.is_selectable(pid)]
+    def registered_ids(self, player_ids: Iterable[int]) -> list[int]:
+        return [pid for pid in player_ids if self.is_registered(pid)]
 
-    def unavailable_ids(self, player_ids: Iterable[int]) -> list[int]:
-        return sorted({pid for pid in player_ids if not self.is_selectable(pid)})
+    def unregistered_ids(self, player_ids: Iterable[int]) -> list[int]:
+        return sorted({pid for pid in player_ids if not self.is_registered(pid)})
 
     def api_fields(self, player_id: int) -> dict[str, Any]:
-        return {"selectable": self.is_selectable(player_id), "eligibility_status": self.status(player_id)}
+        return {"uefa_registration_status": self.status(player_id)}
 
 
 async def load_eligibility(db: Any, season_id: int) -> Eligibility:
@@ -212,8 +213,8 @@ async def build_plan(db: Any, season_id: int, official_path: Path, s365_he_path:
     old = Eligibility(season_id, {d["player_id"]: d for d in previous_docs})
     ids = sorted(p["id"] for p in players)
     changes = {
-        "becoming_available": [i for i in ids if new.is_selectable(i) and not old.is_selectable(i)],
-        "becoming_unavailable": [i for i in ids if old.is_selectable(i) and not new.is_selectable(i)],
+        "becoming_available": [i for i in ids if new.is_registered(i) and not old.is_registered(i)],
+        "becoming_unavailable": [i for i in ids if old.is_registered(i) and not new.is_registered(i)],
         "status_changed": [i for i in ids if old.enforced and old.status(i) != new.status(i)],
     }
 
@@ -222,21 +223,21 @@ async def build_plan(db: Any, season_id: int, official_path: Path, s365_he_path:
         current = squad_player_ids(t.get("squad"))
         rounds = set().union(*(squad_player_ids(r.get("squad")) for r in (t.get("rounds") or {}).values() if isinstance(r, dict))) \
             if t.get("rounds") else set()
-        cur_bad, hist_bad = new.unavailable_ids(current), new.unavailable_ids(rounds - current)
+        cur_bad, hist_bad = new.unregistered_ids(current), new.unregistered_ids(rounds - current)
         if cur_bad or hist_bad:
             squads.append({"team": str(t["_id"]), "name": t.get("name"), "version": t.get("version"),
                            "current_squad_unavailable": cur_bad, "round_entries_only_unavailable": hist_bad})
 
     in_pool = [p["id"] for p in players if p.get("in_pool")]
     impact = {
-        "api_players_now": len(old.selectable_ids(in_pool)),
-        "api_players_after": len(new.selectable_ids(in_pool)),
+        "api_players_now": len(old.registered_ids(in_pool)),
+        "api_players_after": len(new.registered_ids(in_pool)),
         "in_pool": len(in_pool),
-        "in_pool_unavailable_after": len(new.unavailable_ids(in_pool)),
-        "unavailable_with_match_history": sorted(i for i in played if i in new.records and not new.is_selectable(i)),
+        "in_pool_unavailable_after": len(new.unregistered_ids(in_pool)),
+        "unavailable_with_match_history": sorted(i for i in played if i in new.records and not new.is_registered(i)),
         "saved_squads": len(saved),
         "saved_squad_players": len(in_squads),
-        "saved_squad_players_unavailable": new.unavailable_ids(in_squads),
+        "saved_squad_players_unavailable": new.unregistered_ids(in_squads),
         "lists": {lst: sum(1 for r in records if r["selectable"] and r["official_list"] == lst) for lst in ("A", "B")},
         "methods": {f"{m}/{c}": n for (m, c), n in sorted(_count((r["method"], r["confidence"]) for r in records if r["selectable"]).items())},
         "reasons": dict(sorted(_count(r["reason"] for r in records if not r["selectable"]).items())),

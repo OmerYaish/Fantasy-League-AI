@@ -124,9 +124,12 @@ export interface Player {
   official_stats: Record<string, StatComponent> | null;
   last_round: PlayerRoundPoints | null;
   season_stats?: PlayerSeasonStats | null;
-  /** Season eligibility: false for a stored player not verified for UEFA's official List A/B (never selectable). */
+  /** Sport5 team-builder selectability: false for a stored player Sport5 does not currently offer (never addable). */
   selectable?: boolean | null;
-  eligibility_status?: string | null;
+  /** `selectable`, `not_in_roster`, `club_not_in_round`, `not_in_sport5_pool` or `no_sport5_snapshot`. */
+  selection_status?: string | null;
+  /** UEFA List A/B registration evidence: informational only, never decides selectability. */
+  uefa_registration_status?: string | null;
 }
 
 export type AppearanceStatus = "official" | "rejected" | "verified" | "uncertain" | "unverified";

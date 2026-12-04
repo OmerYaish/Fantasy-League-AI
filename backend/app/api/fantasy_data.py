@@ -8,6 +8,7 @@ from app.models.fantasy import Fixture, MatchDetail, Player, PlayerDetail, Posit
 from app.repositories.fantasy import FantasyRepository
 from app.services.fantasy_queries import FantasyQueries
 from app.services.portraits import PortraitStore
+from app.services.sport5_selection import SelectionUnavailable
 
 router = APIRouter()
 portrait_store = PortraitStore(settings.uefa_portraits_dir, settings.uefa_portraits_enabled)
@@ -36,9 +37,22 @@ async def teams(queries: Queries) -> list[Team]:
 @router.get("/players")
 async def players(queries: Queries, team_id: int | None = None, position: PositionName | None = None,
                   include_unavailable: bool = False) -> list[Player]:
-    """Selectable players only. `include_unavailable=true` explicitly adds stored players who are not verified
-    for the official UEFA List A/B (each marked `selectable: false`), for history and saved-squad display."""
-    return await queries.players(team_id=team_id, position=position, include_unavailable=include_unavailable)
+    """Players Sport5's team builder currently lets users pick. `include_unavailable=true` explicitly adds every
+    other stored pool player (marked `selectable: false` with its `selection_status`), for history, admin and
+    saved-squad display. 503 `selection_unavailable` while the approved Sport5 selection is missing or invalid."""
+    try:
+        return await queries.players(team_id=team_id, position=position, include_unavailable=include_unavailable)
+    except SelectionUnavailable as exc:
+        raise HTTPException(status_code=503, detail={
+            "code": "selection_unavailable", "error": str(exc),
+            "message": "The approved Sport5 player selection is missing or invalid; run the selection refresh."}) from exc
+
+
+@router.get("/selection")
+async def selection(queries: Queries) -> dict:
+    """The approved Sport5 selection behind the player list: snapshot id, round and capture time (informational),
+    counts, and `available` / `error` (false / the reason when it is missing or invalid)."""
+    return await queries.selection()
 
 
 @router.get("/players/{player_id}")

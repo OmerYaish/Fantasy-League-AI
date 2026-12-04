@@ -35,6 +35,8 @@ from app.repositories.fantasy import (
     to_document,
 )
 from app.services.fantasy_data import FantasyDataService
+from app.services.sport5_selection import SELECTION, snapshot_problem, snapshot_document
+from app.services.sport5_selection import changes as selection_changes
 from app.services.reconstruction import (
     Reconstruction,
     match_documents,
@@ -85,9 +87,15 @@ class SyncSummary:
     reconstruction: list[str] = field(default_factory=list)
     snapshot_status: str = ""
     excluded_players: int = 0  # pool players skipped because the earlier registration cleanup deleted them
-    unverified_players: int = 0  # pool players stored but not selectable: no verified_registered eligibility (enforced seasons)
-    new_unverified: list[int] = field(default_factory=list)  # of those, players no eligibility refresh has decided yet
     excluded_with_matches: list[int] = field(default_factory=list)  # excluded players who appear in match data
+    # Selection preview: what an explicit selection refresh WOULD change. The sync never changes the approved
+    # Sport5 selection snapshot (app.services.sport5_selection); `python -m app.player_selection` does, on approval.
+    selection_snapshot_id: str | None = None  # the approved snapshot, unchanged by this sync
+    selection_problem: str | None = None  # why the approved snapshot is unusable (missing / invalid), if it is
+    pending_selectable: list[int] = field(default_factory=list)  # Sport5 offers them; not selectable until a refresh
+    pending_unselectable: list[int] = field(default_factory=list)  # Sport5 hides them; still selectable until a refresh
+    selectable_excluded: list[int] = field(default_factory=list)  # Sport5-selectable, but kept out by player_exclusions
+    uefa_unregistered_selectable: int = 0  # informational: approved-selectable players without UEFA List A/B evidence
 
     def format(self) -> str:
         lines = [f"Season {self.season_id}, current round {self.current_round_id}" + (" (dry run, nothing written)" if self.dry_run else "")]
@@ -103,11 +111,20 @@ class SyncSummary:
                 lines.append(f"  kept reconstructed rows of fixtures no longer completed: {self.out_of_scope_fixtures}")
             if self.excluded_players:
                 lines.append(f"  excluded players skipped (not registered, see player_exclusions): {self.excluded_players}")
-            if self.unverified_players:
-                lines.append(f"  pool players stored but not selectable (not verified for UEFA List A/B): {self.unverified_players}")
-            if self.new_unverified:
-                lines.append(f"  new Sport5 players without an eligibility decision (unavailable until a refresh verifies them): "
-                             f"{len(self.new_unverified)} {self.new_unverified[:10]}")
+            if self.selection_problem:
+                lines.append(f"  WARNING: no usable approved Sport5 selection ({self.selection_problem}); nobody can be "
+                             f"added to squads until `python -m app.player_selection` is reviewed and applied")
+            else:
+                lines.append(f"  approved Sport5 selection {self.selection_snapshot_id}: unchanged by this sync")
+            if self.pending_selectable or self.pending_unselectable:
+                lines.append(f"  Sport5 differs from the approved selection (review with `python -m app.player_selection`): "
+                             f"offered now {len(self.pending_selectable)} {self.pending_selectable[:10]}, "
+                             f"hidden now {len(self.pending_unselectable)} {self.pending_unselectable[:10]}")
+            if self.selectable_excluded:
+                lines.append(f"  WARNING: selectable in Sport5 but kept out by player_exclusions (not listed until restored): "
+                             f"{len(self.selectable_excluded)} {self.selectable_excluded[:10]}")
+            if self.uefa_unregistered_selectable:
+                lines.append(f"  informational: selectable players without UEFA List A/B evidence: {self.uefa_unregistered_selectable}")
             if self.excluded_with_matches:
                 lines.append(f"  WARNING: excluded players appear in match data, re-check registration: {self.excluded_with_matches}")
         if self.snapshot_status:
@@ -262,17 +279,14 @@ async def write_season_data(repo: FantasyRepository, data: SeasonData, synced_at
     await repo.ensure_indexes()
     # Players deleted by the earlier registration cleanup stay out of the players and season stats collections;
     # match rows are history and are kept, but a match by an excluded player is reported for review.
-    # Every other Sport5 player is stored and updated as Sport5 reports it. Selectability is NOT decided here:
-    # it lives in player_eligibility (written only by the eligibility refresh), which this sync never writes, so
-    # a new Sport5 player stays unavailable until a refresh verifies them against the official UEFA lists.
+    # Every other Sport5 player is stored and updated as Sport5 reports it (exclusions lifted by the selection
+    # refresh no longer exclude, so restored players stay in the pool). Selectability is NOT changed here: the
+    # approved Sport5 selection snapshot changes only through the explicit, reviewed selection refresh; this sync
+    # only reports how Sport5 now differs from it. UEFA registration (player_eligibility) is never written here.
     excluded = await repo.excluded_player_ids(season_id)
     pool_players = [p for p in data.players if p.id not in excluded]
     season_stats = {pid: s for pid, s in rec.season_stats.items() if pid not in excluded}
     summary.excluded_players = len(data.players) - len(pool_players)
-    eligibility = await repo.eligibility(season_id)
-    if eligibility.enforced:
-        summary.unverified_players = len(eligibility.unavailable_ids(p.id for p in pool_players))
-        summary.new_unverified = sorted(p.id for p in pool_players if p.id not in eligibility.records)
     played = {d["player_id"] for d in match_documents(rec, season_id)} | {
         d["player_id"] for d in official_detail_documents(data.official_details, season_id)[0]}
     summary.excluded_with_matches = sorted(played & excluded)
@@ -325,6 +339,19 @@ async def write_season_data(repo: FantasyRepository, data: SeasonData, synced_at
     # Pool snapshot of the current round: append-only and only before that round's transfer deadline.
     written["player_snapshots"], summary.snapshot_status = await write_pool_snapshot(repo, data, synced_at, clock)
     written["seasons"] = await repo.upsert("seasons", [season_document(data.season)], ("id",), synced_at)
+
+    # Read-only selection preview: the approved snapshot is compared with what Sport5 offers now, never replaced.
+    approved = await repo.document(SELECTION, {"season_id": season_id})
+    summary.selection_problem = snapshot_problem(approved)
+    summary.selection_snapshot_id = (approved or {}).get("snapshot_id")
+    offered = snapshot_document(season_id, current_round, data.pool_fetched_at or synced_at, data.players, data.fixtures,
+                                written_by="sync_preview", source="Players/GetTeamsAndPlayers + Leagues/Get")
+    diff = selection_changes(approved if summary.selection_problem is None else None, offered)
+    summary.pending_selectable, summary.pending_unselectable = diff["became_selectable"], diff["became_unselectable"]
+    summary.selectable_excluded = sorted(set(offered["selectable_ids"]) & excluded)
+    registration = await repo.eligibility(season_id)
+    if registration.enforced and summary.selection_problem is None:
+        summary.uefa_unregistered_selectable = len(registration.unregistered_ids(approved["selectable_ids"]))
     return summary
 
 

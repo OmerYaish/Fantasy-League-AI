@@ -16,7 +16,7 @@ from app.main import app
 from app.repositories.teams import TeamStore, TeamVersionConflict
 from app.services.player_eligibility import squad_player_ids
 from tests.db.fake_mongo import FakeDatabase
-from tests.teams.data import MD2, fixture, scheduled_fixtures, seed, squad
+from tests.teams.data import MD2, approve, fixture, scheduled_fixtures, seed, squad
 
 APP = "http://localhost:3000"
 IL = ZoneInfo("Asia/Jerusalem")
@@ -247,27 +247,64 @@ class TeamsApiTest(unittest.TestCase):
         self.assertEqual(sorted(i["code"] for i in res.json()["detail"]["issues"]), ["over_budget", "unknown_player"])
 
     # --- registration eligibility --------------------------------------------------------------------
-    def set_eligibility(self, unavailable):
-        ids = squad_player_ids(squad()) | {p["id"] for p in self.db["players"].docs}
-        self.db["player_eligibility"].docs[:] = [
-            {"_id": i, "season_id": 77, "player_id": pid, "status": "not_verified" if pid in unavailable else "verified_registered",
-             "selectable": pid not in unavailable} for i, pid in enumerate(sorted(ids))]
+    def set_selection(self, unselectable, **changes):
+        """The Sport5 selection snapshot with `unselectable` hidden (NotInRoster); UEFA evidence says nothing here."""
+        doc = self.db["sport5_selection"].docs[0]
+        pool = sorted(set(doc["selectable_ids"]) | set(doc["not_in_roster_ids"]))
+        doc.update(selectable_ids=[p for p in pool if p not in unselectable],
+                   not_in_roster_ids=[p for p in pool if p in unselectable], **changes)
+        approve(self.db)
 
-    def test_unverified_players_cannot_be_added(self):
-        self.set_eligibility({31})
+    def test_players_sport5_does_not_offer_cannot_be_added(self):
+        self.set_selection({31})
         res = self.put(self.alice, {"squad": squad(), "expected_version": None})
         self.assertEqual(res.status_code, 422)
         self.assertEqual((res.json()["detail"]["code"], res.json()["detail"]["player_ids"]), ("player_unavailable", [31]))
         self.assertEqual(self.teams(), [])
 
-    def test_saved_squad_keeps_a_player_who_became_unavailable(self):
+    def test_uefa_registration_never_blocks_a_sport5_selectable_player(self):
+        ids = squad_player_ids(squad())
+        self.db["player_eligibility"].docs[:] = [
+            {"_id": pid, "season_id": 77, "player_id": pid, "status": "not_verified", "selectable": False} for pid in ids]
+        self.assertEqual(self.put(self.alice, {"squad": squad(), "expected_version": None}).status_code, 200)
+
+    def test_saved_squad_keeps_a_player_who_became_unselectable(self):
         self.create()
-        self.set_eligibility({31})
-        team = self.alice.get("/api/me/team").json()["team"]
-        self.assertEqual((team["squad"], team["unavailable_player_ids"], team["ineligible_player_ids"]), (squad(), [], [31]))
+        self.set_selection({31})
+        body = self.alice.get("/api/me/team").json()
+        team = body["team"]
+        self.assertEqual((team["squad"], team["unavailable_player_ids"], team["unselectable_player_ids"]), (squad(), [], [31]))
+        self.assertTrue(body["selection"]["available"])
         res = self.put(self.alice, {"squad": squad(captain_id=31), "expected_version": 1})  # kept players may stay
         self.assertEqual(res.status_code, 200, res.text)
+        self.assertEqual(res.json()["team"]["unselectable_player_ids"], [31])
         self.assertIn(31, squad_player_ids(self.teams()[0]["squad"]))
+        self.assertEqual(self.teams()[0]["squad"], squad(captain_id=31))  # stored exactly as sent
+
+    def test_an_old_snapshot_of_an_earlier_round_stays_valid(self):
+        # Approved long ago, for another round: age and round are informational only.
+        self.set_selection(set(), round_id=1, captured_at=datetime(2020, 1, 1))
+        self.assertEqual(self.put(self.alice, {"squad": squad(), "expected_version": None}).status_code, 200)
+        body = self.alice.get("/api/me/team").json()
+        self.assertEqual((body["selection"]["available"], body["selection"]["error"]), (True, None))
+
+    def test_missing_or_corrupt_selection_blocks_additions_only(self):
+        self.create()
+        swapped = squad()
+        swapped["bench"]["MID"] = 25  # a new player
+        doc = self.db["sport5_selection"].docs[0]
+        doc["selectable_ids"] = doc["selectable_ids"] + [9999]  # tampered: checksum no longer matches
+        res = self.put(self.alice, {"squad": squad(captain_id=31), "expected_version": 1})  # no player added: allowed
+        self.assertEqual(res.status_code, 200, res.text)
+        res = self.put(self.alice, {"squad": swapped, "expected_version": 2})
+        self.assertEqual((res.status_code, res.json()["detail"]["code"]), (503, "selection_unavailable"))
+        self.assertIn("checksum", res.json()["detail"]["selection"]["error"])
+        body = self.alice.get("/api/me/team").json()  # nothing is reported as unselectable on a broken selection
+        self.assertEqual((body["selection"]["available"], body["team"]["unselectable_player_ids"]), (False, []))
+        self.db["sport5_selection"].docs[:] = []  # no snapshot at all: fail closed
+        res = self.put(self.alice, {"squad": swapped, "expected_version": 2})
+        self.assertEqual((res.status_code, res.json()["detail"]["selection"]["error"]), (503, "missing"))
+        self.assertEqual(self.teams()[0]["version"], 2)
 
     # --- lock enforcement -----------------------------------------------------------------------------
     def test_locked_squads_stay_readable_but_cannot_be_saved(self):

@@ -155,14 +155,14 @@ def _formation(squad: dict[str, Any]) -> str | None:
 
 
 def team_body(team: TeamRecord | None, unavailable: list[int] | None = None,
-              ineligible: list[int] | None = None) -> dict[str, Any] | None:
+              unselectable: list[int] | None = None) -> dict[str, Any] | None:
     if team is None:
         return None
     return {"name": team.name, "squad": team.squad, "version": team.version, "formation": _formation(team.squad),
             "created_at": team.created_at.isoformat(), "updated_at": team.updated_at.isoformat(),
             "unavailable_player_ids": unavailable or [],
-            # Saved players not verified for the official UEFA List A/B: kept in the squad, but not selectable again.
-            "ineligible_player_ids": ineligible or []}
+            # Saved players Sport5's team builder no longer offers: kept in the squad, but cannot be picked again.
+            "unselectable_player_ids": unselectable or []}
 
 
 def _ids(squad: dict[str, Any]) -> list[int]:
@@ -188,19 +188,22 @@ async def my_team(user: CurrentUser, repo: Repo, teams: Teams, observed: Observe
     season = await current_season(repo)
     team = await teams.get(user.key, season.id)
     unavailable: list[int] = []
-    ineligible: list[int] = []
+    unselectable: list[int] = []
+    selection = await repo.selection(season)
     if team is not None:
         # A saved squad is returned as saved: changed prices or metadata never invalidate it on load.
         ids = _ids(team.squad)
         pool = await repo.pool_players_by_id(season.id, ids)
         unavailable = sorted(set(ids) - set(pool))
-        # Eligibility never removes a saved player; it is only reported.
-        ineligible = (await repo.eligibility(season.id)).unavailable_ids(set(ids) - set(unavailable))
+        # Sport5 selectability never removes a saved player; it is only reported (not at all while the selection
+        # itself is unavailable: that is reported once, in `selection`).
+        if selection.available:
+            unselectable = selection.unselectable_ids(set(ids) - set(unavailable))
     window, matchdays = await schedule_for(repo, observed, season, now)
     baseline = transfer_baseline(team, matchdays, now)
     transfers = transfer_status(team.squad if team else None, baseline, TransferPolicy.for_season(season), upcoming_round(window))
-    return JSONResponse({"season_id": season.id, "team": team_body(team, unavailable, ineligible), "window": window.as_dict(),
-                         "transfers": transfers.as_dict()}, headers=NO_STORE)
+    return JSONResponse({"season_id": season.id, "team": team_body(team, unavailable, unselectable), "window": window.as_dict(),
+                         "transfers": transfers.as_dict(), "selection": selection.meta()}, headers=NO_STORE)
 
 
 @router.get("/me/locks")
@@ -233,13 +236,21 @@ async def save_my_team(body: TeamSaveIn, user: CurrentUser, _: SameOrigin, repo:
     if issues:
         return error(422, "invalid_squad", issues[0].message, issues=[i.as_dict() for i in issues])
 
-    # Only players verified for the official UEFA List A/B may be added. A player already in the saved squad
-    # is kept even if no longer selectable (a saved squad is never changed behind the user's back).
+    # Only players Sport5's team builder offers may be added (app.services.sport5_selection). A player already
+    # in the saved squad is kept even if no longer selectable (a saved squad is never changed behind the user's
+    # back). The approved snapshot stays valid regardless of its age; only a missing or invalid one blocks
+    # additions (fail closed), while captain, lineup and removal changes stay possible.
     saved = await teams.get(user.key, season.id)
     already = set(_ids(saved.squad)) if saved is not None else set()
-    blocked = [pid for pid in (await repo.eligibility(season.id)).unavailable_ids(ids) if pid not in already]
+    added = sorted(set(ids) - already)
+    selection = await repo.selection(season)
+    if added and not selection.available:
+        return error(503, "selection_unavailable",
+                     "רשימת השחקנים הזמינים לבחירה אינה זמינה כרגע, ולכן לא ניתן להוסיף שחקנים חדשים. אפשר לשנות הרכב וקפטן.",
+                     selection=selection.meta())
+    blocked = selection.unselectable_ids(added)
     if blocked:
-        return error(422, "player_unavailable", "שחקן שאינו רשום בסגל הרשמי של ליגת האלופות אינו זמין לבחירה.",
+        return error(422, "player_unavailable", "שחקן שאינו זמין לבחירה בפנטזי של ספורט5 אינו יכול להתווסף לקבוצה.",
                      player_ids=blocked)
 
     # Transfers are counted by the server from player ids against the squad of the user's last locked
@@ -272,6 +283,9 @@ async def save_my_team(body: TeamSaveIn, user: CurrentUser, _: SameOrigin, repo:
         return error(409, "version_conflict",
                      "הקבוצה עודכנה בינתיים בחלון או במכשיר אחר. טענו את הגרסה השמורה העדכנית לפני שמירה נוספת.",
                      current=team_body(current))
-    return JSONResponse({"season_id": season.id, "team": team_body(team), "window": window.as_dict(),
-                         "transfers": transfer_status(team.squad, baseline, policy, upcoming_round(window)).as_dict()},
+    return JSONResponse({"season_id": season.id,
+                         "team": team_body(team, [], selection.unselectable_ids(ids) if selection.available else []),
+                         "window": window.as_dict(),
+                         "transfers": transfer_status(team.squad, baseline, policy, upcoming_round(window)).as_dict(),
+                         "selection": selection.meta()},
                         headers=NO_STORE)

@@ -163,8 +163,10 @@ export default function MyTeam() {
         if (synced.adopted) setNotice({ tone: "success", text: "הטיוטה שבניתם כאורחים שוחזרה. שמרו כדי לשייך אותה לחשבון." });
         else if (synced.removedIds.length) {
           setNotice({ tone: "error", text: `${synced.removedIds.length} שחקנים מהקבוצה השמורה אינם זמינים עוד והוסרו מהטיוטה. השלימו את הקבוצה ושמרו.` });
-        } else if (res.team?.ineligible_player_ids?.length) {
-          setNotice({ tone: "error", text: `${res.team.ineligible_player_ids.length} שחקנים בקבוצה השמורה אינם רשומים בסגל הרשמי של ליגת האלופות. הם נשארים בקבוצה, אך לא ניתן לבחור בהם מחדש לאחר הסרה.` });
+        } else if (res.selection && !res.selection.available) {
+          setNotice({ tone: "error", text: "רשימת השחקנים הזמינים לבחירה אינה זמינה כרגע. אפשר לשנות הרכב וקפטן, אך הוספת שחקנים חדשים חסומה." });
+        } else if (res.team?.unselectable_player_ids?.length) {
+          setNotice({ tone: "error", text: `${res.team.unselectable_player_ids.length} שחקנים בקבוצה השמורה אינם זמינים עוד לבחירה בספורט5. הם נשארים בקבוצה, אך לא ניתן לבחור בהם מחדש לאחר הסרה.` });
         }
       },
       (err: unknown) => {

@@ -29,7 +29,7 @@ from app.repositories.fantasy import to_document
 from app.services.portrait_sync import find_config_value, mapping_path
 from app.services.portraits import PortraitStore
 from tests.db.fake_mongo import FakeDatabase
-from tests.db.test_sync import sync_fake
+from tests.db.test_sync import approve_selection, sync_fake
 from tests.ingestion.payloads import SEASON_ID
 
 CLUB = 50051
@@ -207,6 +207,7 @@ class ApiTest(unittest.TestCase):
     def setUp(self):
         db = FakeDatabase()
         sync_fake(db)
+        approve_selection(db)
         previous_db, previous_store = getattr(app.state, "db", None), fantasy_data.portrait_store
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
