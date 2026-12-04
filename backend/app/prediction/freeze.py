@@ -446,17 +446,11 @@ def _metrics(rows: list[tuple[int, float, float]], best_pool: list[float], eligi
     return out
 
 
-async def evaluate_freeze(repo, document: dict, now: datetime, allow_version_mismatch: bool = False) -> dict:
-    """Score a freeze against the completed matchday. Read-only; never regenerates predictions."""
-    payload = document["payload"]
+async def frozen_round_targets(repo, payload: dict, now: datetime) -> dict[int, dict]:
+    """Verified results of a frozen round, keyed by player: checks that the freeze and its snapshot predate the
+    deadline and that every fixture of the round finished, then builds the round's targets in memory with the
+    frozen pre-deadline snapshot (nothing is written; pd_v1 is untouched)."""
     season_id, round_id = payload["season_id"], payload["round_id"]
-    problems = []
-    for name, block in payload["models"].items():
-        current = MODELS[name]().version if name in MODELS else None
-        if current != block["version"]:
-            problems.append(f"{name}: frozen {block['version']} vs registered {current}")
-    if problems and not allow_version_mismatch:
-        raise FreezeError("model versions differ from the freeze: " + "; ".join(problems))
     deadline = datetime.fromisoformat(payload["deadline"]["deadline"])
     if datetime.fromisoformat(payload["predicted_at"]) >= deadline:
         raise FreezeError("the freeze was made at or after the deadline")
@@ -468,13 +462,26 @@ async def evaluate_freeze(repo, document: dict, now: datetime, allow_version_mis
     last = max(f["kickoff"] for f in fixtures)
     if to_sport5_naive(now) < last + RESULT_DELAY:
         raise FreezeError("the matchday's last fixture has not finished yet")
-
     ds_inputs = await load_inputs(repo)
     ds_inputs.pool_snapshots = [s for s in ds_inputs.pool_snapshots if (s["season_id"], s["round_id"]) != (season_id, round_id)]
     snapshot = {"captured_at": datetime.fromisoformat(payload["snapshot"]["captured_at"]), "rows": payload["snapshot"]["rows"]}
     ds_inputs.pool_snapshots += snapshot_rows_for_builder(snapshot, season_id, round_id)
     build = build_dataset(ds_inputs, to_sport5_naive(now))  # in memory; only targets are used
-    targets = {t["player_id"]: t for t in build.targets if (t["season_id"], t["round_id"]) == (season_id, round_id)}
+    return {t["player_id"]: t for t in build.targets if (t["season_id"], t["round_id"]) == (season_id, round_id)}
+
+
+async def evaluate_freeze(repo, document: dict, now: datetime, allow_version_mismatch: bool = False) -> dict:
+    """Score a freeze against the completed matchday. Read-only; never regenerates predictions."""
+    payload = document["payload"]
+    season_id, round_id = payload["season_id"], payload["round_id"]
+    problems = []
+    for name, block in payload["models"].items():
+        current = MODELS[name]().version if name in MODELS else None
+        if current != block["version"]:
+            problems.append(f"{name}: frozen {block['version']} vs registered {current}")
+    if problems and not allow_version_mismatch:
+        raise FreezeError("model versions differ from the freeze: " + "; ".join(problems))
+    targets = await frozen_round_targets(repo, payload, now)
 
     eligible = [r["player_id"] for r in payload["population"]["eligible_rows"]]
     eligible_set = set(eligible)
