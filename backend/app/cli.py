@@ -14,6 +14,8 @@
                                       freeze predictions before the transfer deadline (writes a file only)
     python -m app.cli evaluate-freeze FILE [--expected-sha SHA] [--json PATH]
                                       score a freeze after its matchday (read-only)
+    python -m app.cli evaluate-squads FILE [--expected-sha SHA] [--json PATH] [--stage STAGE --budget N]
+                                      best legal bonus-free squad per frozen model, scored with the results (read-only)
     python -m app.cli sync-uefa [--snapshot PATH] [--dry-run]
                                       import UEFA ten-season club coefficients for the current Sport5 teams
     python -m app.cli sync-portraits [--snapshot PATH] [--check-images] [--dry-run]
@@ -78,6 +80,8 @@ from app.prediction.freeze import (
     validate_models,
     write_freeze,
 )
+from app.prediction.squad_evaluation import evaluate_freeze_squads
+from app.prediction.squad_optimizer import SquadRulesUnavailable, Stage
 from app.services.deadlines import DeadlineUnverifiable, now_utc, season_round_deadline
 
 DEFAULT_UEFA_SNAPSHOT = Path(__file__).resolve().parents[1] / "data" / "uefa" / "ten_year_club_coefficients_2027.json"
@@ -557,6 +561,48 @@ async def run_evaluate_freeze(path: Path, expected_sha: str | None, json_path: P
     return 0
 
 
+async def run_evaluate_squads(path: Path, expected_sha: str | None, json_path: Path | None,
+                              stage: str | None = None, budget: int | None = None) -> int:
+    """Read-only: the best legal bonus-free squad of each frozen model, scored with the verified results."""
+    mongo = create_client(settings)
+    if mongo is None:
+        print("MONGODB_URI is not set (see backend/.env.example).", file=sys.stderr)
+        return 2
+    repo = FantasyRepository(mongo[settings.mongodb_database])
+    try:
+        document = load_freeze(path, expected_sha)
+        report = await evaluate_freeze_squads(repo, document, now_utc(), Stage(stage) if stage else None, budget)
+    except (FreezeError, DeadlineUnverifiable, DatasetLeakageError, SquadRulesUnavailable) as exc:
+        print(f"Squad evaluation refused: {exc}", file=sys.stderr)
+        return 1
+    except PyMongoError as exc:
+        print(f"Squad evaluation failed during a database read: {exc}", file=sys.stderr)
+        return 1
+    finally:
+        await mongo.close()
+    rules = report["rules"]
+    print(f"Legal-squad evaluation, season {report['season_id']} matchday {report['round_index']} "
+          f"(payload {str(report['freeze_payload_sha256'])[:16]}); stage {rules['stage']}, budget {rules['budget']:,}, "
+          f"max {rules['max_per_club']} per club; bonus-free (no captain multiplier, no chips)")
+    print(f"  pool {report['pool']}")
+    num = lambda x: "-" if x is None else (f"{x:.2f}" if isinstance(x, float) else str(x))  # noqa: E731
+    for scope, pop in report["populations"].items():
+        print(f"  [{scope}] ranking by actual bonus-free squad points")
+        for r in pop["ranking"]:
+            m = pop["models"][r["model"]]
+            print(f"    {r['model']:<16} actual {num(r['actual_bonus_free_squad_points'])} (XI {num(r['actual_starting_xi'])} "
+                  f"+ subs {num(r['actual_substitute_contribution'])}) predicted XI {num(r['predicted_starting_xi'])} "
+                  f"regret {num(r['regret'])} | {m['squad']['formation']} cost {m['squad']['cost']:,} candidates {m['candidates']}")
+        for name, m in pop["models"].items():
+            if m["status"] != "ok":
+                print(f"    {name}: {m['status']} ({m['reason']})")
+    if json_path is not None:
+        with open(json_path, "x", encoding="utf-8") as fh:  # never overwrites
+            fh.write(json.dumps(report, indent=1, ensure_ascii=False, default=str))
+        print(f"report written to {json_path}")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="python -m app.cli")
     commands = parser.add_subparsers(dest="command", required=True)
@@ -612,6 +658,13 @@ def main(argv: list[str] | None = None) -> int:
     ev.add_argument("--expected-sha", help="payload_sha256 recorded externally at freeze time")
     ev.add_argument("--json", type=Path, help="write the evaluation report to a new local file")
     ev.add_argument("--allow-version-mismatch", action="store_true")
+    sq = commands.add_parser("evaluate-squads", help="best legal bonus-free squad per frozen model, scored after the matchday (read-only)")
+    sq.add_argument("file", type=Path)
+    sq.add_argument("--expected-sha", help="payload_sha256 recorded externally at freeze time")
+    sq.add_argument("--json", type=Path, help="write the report to a new local file")
+    sq.add_argument("--stage", choices=[s.value for s in Stage],
+                    help="tournament stage for a round without a verified stage (sets the club limit); never guessed")
+    sq.add_argument("--budget", type=int, help="squad budget for that stage (required for non-league stages)")
     mg = commands.add_parser("migrate-round-entries", help="record per-round entries of teams saved before Step 17D.5")
     mg.add_argument("--dry-run", action="store_true", help="list exactly what would be written; writes nothing")
     commands.add_parser("rounds-check", help="read-only: schedule verification and stage-rule readiness")
@@ -624,6 +677,8 @@ def main(argv: list[str] | None = None) -> int:
         return asyncio.run(run_freeze_predictions(args.season_id, args.round_index, args.models.split(","), args.out, args.allow_additional))
     if args.command == "evaluate-freeze":
         return asyncio.run(run_evaluate_freeze(args.file, args.expected_sha, args.json, args.allow_version_mismatch))
+    if args.command == "evaluate-squads":
+        return asyncio.run(run_evaluate_squads(args.file, args.expected_sha, args.json, args.stage, args.budget))
     if args.command == "backtest-gradient":
         seasons = [int(s) for s in args.seasons.split(",")] if args.seasons else None
         return asyncio.run(run_gradient_evaluation_command(args.allow_retrospective_positions, seasons, args.top_k, args.json))
