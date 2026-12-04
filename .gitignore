@@ -49,3 +49,7 @@ dump/
 
 # Local scheduled-job logs (backend/scripts/run_lock_squads.ps1)
 backend/logs/
+
+# Prediction freezes: private frozen player data, kept locally with their append-only ledger
+# (see docs/prospective-evaluation-md5.md); record payload hashes externally, never commit the files.
+freezes/

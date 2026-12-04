@@ -215,7 +215,13 @@ cannot be verified blocks the protected operation.
 ```powershell
 python -m app.cli freeze-predictions --season-id 12 --round-index 5 --out ..\freezes
 python -m app.cli evaluate-freeze ..\freezes\<freeze file> --expected-sha <payload_sha256>
+python -m app.cli evaluate-squads ..\freezes\<freeze file> --expected-sha <payload_sha256> [--json PATH]
 ```
+
+`evaluate-squads` (read-only) builds each frozen model's best **legal** squad with an exact MILP and
+scores it bonus-free with automatic substitutions, validating the free formation against all seven fixed
+formations; see [docs/squad-optimization.md](docs/squad-optimization.md) and the matchday 5 results in
+[docs/md5-squad-evaluation.md](docs/md5-squad-evaluation.md).
 
 ## Prospective Results
 
