@@ -216,6 +216,12 @@ class FakeCollection:
         self._replace(None, {"_id": self._next_id, **_bson(doc)})
         self._next_id += 1
 
+    async def insert_many(self, docs: list[dict[str, Any]], ordered: bool = True) -> None:
+        self._database.check(self.name, "insert_many")
+        for doc in docs:
+            self._replace(None, {"_id": self._next_id, **_bson(doc)})
+            self._next_id += 1
+
     async def find_one(self, query: dict[str, Any], sort: list[tuple[str, int]] | None = None) -> dict[str, Any] | None:
         self._database.check(self.name, "find_one")
         docs = _sort([d for d in self.docs if _matches(d, _bson(query))], sort)

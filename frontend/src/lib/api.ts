@@ -46,6 +46,8 @@ export interface SavedTeamDto {
   created_at: string;
   updated_at: string;
   unavailable_player_ids: number[];
+  /** Saved players not verified for UEFA's official List A/B: kept in the squad, but cannot be added again. */
+  ineligible_player_ids?: number[];
 }
 
 /** The user's last locked squad (the transfer baseline), as the server reports it. */
@@ -162,6 +164,8 @@ export const api = {
   teams: (signal?: AbortSignal) => getJson<Team[]>("/api/teams", signal),
   fixtures: (signal?: AbortSignal) => getJson<Fixture[]>("/api/fixtures", signal),
   players: (signal?: AbortSignal) => getJson<Player[]>("/api/players", signal),
+  /** Every stored pool player, each marked `selectable`, so saved squads render; only selectable ones may be added. */
+  squadPlayers: (signal?: AbortSignal) => getJson<Player[]>("/api/players?include_unavailable=true", signal),
   player: (id: number, signal?: AbortSignal) => getJson<PlayerDetail>(`/api/players/${id}`, signal),
   match: (id: number, signal?: AbortSignal) => getJson<MatchDetail>(`/api/fixtures/${id}`, signal),
 };

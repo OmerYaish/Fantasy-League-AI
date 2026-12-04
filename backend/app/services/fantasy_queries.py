@@ -37,12 +37,20 @@ class FantasyQueries:
     async def teams(self) -> list[Team]:
         return await self._repo.teams((await self.current_season()).id)
 
-    async def players(self, team_id: int | None = None, position: PositionName | None = None) -> list[Player]:
+    async def players(self, team_id: int | None = None, position: PositionName | None = None,
+                      include_unavailable: bool = False) -> list[Player]:
+        """The active player pool: only selectable players (verified for the official UEFA List A/B once the
+        season's eligibility is applied). `include_unavailable` is the explicit historical/admin view: every
+        stored pool player, each marked with its eligibility."""
         season_id = (await self.current_season()).id
         players = await self._repo.players(season_id, team_id=team_id, position=position)
+        eligibility = await self._repo.eligibility(season_id)
+        if not include_unavailable:
+            players = [p for p in players if eligibility.is_selectable(p.id)]
         stats = await self._repo.season_stats(season_id)
         portraits = self._portrait_urls(season_id)
-        return [p.model_copy(update={"season_stats": stats.get(p.id), "portrait_url": portraits.get(p.id)}) for p in players]
+        return [p.model_copy(update={"season_stats": stats.get(p.id), "portrait_url": portraits.get(p.id),
+                                     **eligibility.api_fields(p.id)}) for p in players]
 
     def _portrait_urls(self, season_id: int) -> dict[int, str]:
         return self._portraits.urls(season_id) if self._portraits is not None else {}
@@ -95,8 +103,10 @@ class FantasyQueries:
                 m = m.model_copy(update={"opponent_team_id": opponent})
             matches.append(m)
         upcoming = await self.fixtures(team_id=player.team_id, upcoming=True)
+        eligibility = await self._repo.eligibility(season.id)  # details stay readable for every stored player
         return PlayerDetail(
-            player=player.model_copy(update={"season_stats": stats, "portrait_url": self._portrait_urls(season.id).get(player.id)}),
+            player=player.model_copy(update={"season_stats": stats, "portrait_url": self._portrait_urls(season.id).get(player.id),
+                                             **eligibility.api_fields(player.id)}),
             statistics=PlayerStatistics(
                 official_points=player.official_points,
                 appearances=stats.appearances if stats else None,

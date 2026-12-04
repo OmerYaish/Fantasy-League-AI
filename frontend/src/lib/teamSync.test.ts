@@ -87,6 +87,15 @@ describe("loading the saved team", () => {
     expect(sync.draft.working.bench.FWD).toBeNull();
     expect(isDirty(sync.draft)).toBe(true); // needs an explicit save
   });
+
+  it("keeps saved players who are no longer eligible (not verified for UEFA's official lists)", () => {
+    const marked = new Map(pool);
+    marked.set(31, { ...player(31, "FWD"), selectable: false, eligibility_status: "not_verified" });
+    const sync = hydrate(team({ ineligible_player_ids: [31] }), marked);
+    expect(sync.removedIds).toEqual([]);
+    expect(sync.draft.working).toEqual(fromDto(dto));
+    expect(isDirty(sync.draft)).toBe(false);
+  });
 });
 
 describe("saving and cancelling", () => {

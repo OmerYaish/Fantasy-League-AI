@@ -46,12 +46,16 @@ are not implemented yet.
   backend engine.
 - **Accounts** (`/login`): Google-only sign-in (OpenID Connect, PKCE) with server-side sessions; the account
   is created on the first sign-in. See [Google sign-in](#google-sign-in).
+- **UEFA squad eligibility**: only players matched to their club's official UEFA Champions League List A or
+  List B can be selected or predicted; everyone else stays stored with full history. See
+  [Player eligibility](#player-eligibility-uefa-list-ab).
 
 ## Planned (not implemented)
 
 - Matchday scoring of locked squads and user rankings
 - League persistence (creating/joining real leagues, standings, invitations)
-- Squad optimization and integration of the selected prediction model into recommendations
+- Squad optimization and integration of the selected prediction model into recommendations (candidates must
+  come from `Eligibility.selectable_ids`, so only UEFA-registered players are ever recommended)
 - Rules still to be decided: captain/vice-captain multiplier, chip effects, extra-transfer penalties,
   tie-breakers
 - Deployment
@@ -421,6 +425,49 @@ Check reconstruction against Sport5 (read-only; 3 list requests plus a small per
 python scripts\verify_reconstruction.py 8
 ```
 
+#### Player eligibility (UEFA List A/B)
+
+Only Sport5 players positively matched to their club's official UEFA Champions League squad (List A or
+List B, treated alike) are selectable. Nobody is deleted: every Sport5 player stays in `players` with all
+statistics and points, and the season-specific `player_eligibility` collection holds one decision per player
+(`app/services/player_eligibility.py`): `status` (`verified_registered`, `not_verified`,
+`verified_not_registered`, `conflicting_evidence`), `selectable` (true only for `verified_registered`), the
+matched UEFA player id, official list, method and confidence, the evidence, its snapshot date and the
+`refresh_id`. Identity matching (`app/services/registration_matching.py`) is conservative: the UEFA portrait
+id when it is on the club's official list, otherwise Sport5 Hebrew → 365Scores Hebrew → 365Scores English →
+official UEFA name; ambiguous, conflicting or unmatched players are stored but unavailable, and Sport5's
+`missing_status_code` is never evidence.
+
+Enforced where players are chosen: `GET /api/players` lists selectable players only; `PUT /api/me/team`
+refuses newly added unavailable players (`422 player_unavailable`) but keeps players already in a saved
+squad (`GET /api/me/team` reports them in `ineligible_player_ids`, the squad is never changed); new
+prediction freezes predict selectable players only (others are listed as `not_registered`). Player details,
+match lineups, historical points, training data and earlier freezes are not filtered. A season without
+eligibility records is unrestricted; once a refresh is applied, a player without a record — for example a
+new player added by a later Sport5 sync — is unavailable until a refresh verifies them. The Sport5 sync never
+writes `player_eligibility` and the eligibility fields are never stored on player documents, so no Sport5
+data can make a player selectable. The 79 players deleted by the earlier cleanup stay in
+`player_exclusions` and are not written back by the sync.
+
+The records live only in MongoDB. In a new environment (or after new squad snapshots), run the refresh
+after a sync. Its inputs are local, git-ignored snapshots in `backend/data/audits/`: the official UEFA club
+squad pages (`source_uefa_official_squads_*.json`, List A/B per club) and 365Scores squads in Hebrew and
+English (`source_365scores_squads_*.json`, `source_365scores_squads_en_*.json`), plus the committed portrait
+mapping. Collect them for personal, local use only (UEFA T&C §6.2, 365Scores terms).
+
+```powershell
+python -m app.player_eligibility                         # dry run: decisions, changes, squad/API/prediction impact; writes a plan, CSV and revert file to backend\data\backups
+python -m app.player_eligibility --plan <plan.json>      # re-check that the plan still matches the database
+python -m app.player_eligibility --plan <plan.json> --apply    # write exactly that plan in one transaction (audit entry in maintenance_log)
+python -m app.player_eligibility revert --revert-file <revert.json> [--apply]   # restore the eligibility from before that refresh
+```
+
+The apply refuses if the inputs, the stored eligibility or any player's club or name changed since the dry
+run, and it writes only `player_eligibility` and `maintenance_log`. Use `--official`, `--s365-he` and
+`--s365-en` for newer snapshots. The old deletion command `python -m app.player_cleanup` is retired; only
+`python -m app.player_cleanup restore --backup <file> [--apply]` remains, to bring back the earlier deleted
+records (they stay unavailable until a refresh verifies them).
+
 #### Data endpoints
 
 Served from MongoDB only (no live Sport5 fallback):
@@ -429,8 +476,9 @@ Served from MongoDB only (no live Sport5 fallback):
 | --- | --- |
 | `GET /api/seasons/current` | Most recently synced season, squad rules, rounds, transfer window |
 | `GET /api/teams` | Teams |
-| `GET /api/players?team_id=&position=GK\|DEF\|MID\|FWD` | Players in the current pool with prices, positions and official season points (plus `portrait_url` when the local UEFA portrait mapping exists) |
-| `GET /api/players/{player_id}` | Player with synced per-round official points and upcoming fixtures |
+| `GET /api/players?team_id=&position=GK\|DEF\|MID\|FWD` | Selectable players in the current pool (see [Player eligibility](#player-eligibility-uefa-list-ab)) with prices, positions, official season points, `selectable` / `eligibility_status` (plus `portrait_url` when the local UEFA portrait mapping exists) |
+| `GET /api/players?include_unavailable=true` | Explicit history/saved-squad view: every stored pool player, unavailable ones marked `selectable: false` |
+| `GET /api/players/{player_id}` | Any stored player (eligible or not) with synced per-round official points, upcoming fixtures and eligibility |
 | `GET /api/fixtures?round_id=&team_id=&upcoming=` | Fixtures and results |
 | `GET /api/fixtures/{fixture_id}` | One fixture with per-player lineups, minutes and points (`404` if unknown) |
 
@@ -570,7 +618,8 @@ vice-captain); prices, clubs and positions stay in the player records. Unsaved d
 
 `PUT` answers `422` with Hebrew issues when the squad breaks a rule (validated against the stored player
 data: 15 distinct pool players, 11 starters in 1 GK / 3–5 DEF / 3–5 MID / 1–3 FWD, one substitute per
-position, two different starting captains, the 120M budget and two players per club), `409` with the
+position, two different starting captains, the 120M budget and two players per club; a newly added player
+who is not verified for the official UEFA lists gives `player_unavailable`), `409` with the
 current squad when another tab or device saved first (compare-and-set on `version`), and `423` when the
 squad is locked. The rules are shared with the frontend through `shared/squad-validation-cases.json`.
 

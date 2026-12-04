@@ -221,6 +221,19 @@ class FreezeTest(unittest.TestCase):
     def setUp(self):
         self.db = make_db(capture_at=CAPTURED)
 
+    def test_new_predictions_cover_only_selectable_players(self):
+        # Season eligibility: player 21 is not verified for the official UEFA lists, the rest are.
+        self.db.player_eligibility.docs[:] = [
+            {"_id": pid, "season_id": S, "player_id": pid, "status": "not_verified" if pid == 21 else "verified_registered",
+             "selectable": pid != 21, "refresh_id": "r1"} for pids in PLAYERS.values() for pid in pids]
+        p = freeze_payload(self.db)
+        self.assertIn({"player_id": 21, "team_id": B, "reason": "not_registered"}, p["population"]["excluded"])
+        self.assertEqual(p["population"]["eligible"], 7)
+        self.assertEqual(p["population"]["registration"], {"enforced": True, "refresh_ids": ["r1"]})
+        for block in p["models"].values():
+            self.assertNotIn(21, [r["player_id"] for r in block["predictions"]])
+        self.assertIn(21, {t["player_id"] for t in self.db.prediction_targets.docs})  # training history untouched
+
     def test_freeze_contents(self):
         p = freeze_payload(self.db)
         self.assertEqual((p["round_id"], p["snapshot"]["kind"], p["snapshot"]["id"]), (R3, "pool_capture", "cap1"))

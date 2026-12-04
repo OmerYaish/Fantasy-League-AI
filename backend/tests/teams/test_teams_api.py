@@ -14,6 +14,7 @@ from app.auth.store import AuthStore
 from app.core.config import Settings
 from app.main import app
 from app.repositories.teams import TeamStore, TeamVersionConflict
+from app.services.player_eligibility import squad_player_ids
 from tests.db.fake_mongo import FakeDatabase
 from tests.teams.data import MD2, fixture, scheduled_fixtures, seed, squad
 
@@ -244,6 +245,29 @@ class TeamsApiTest(unittest.TestCase):
         self.assertEqual((team["squad"], team["unavailable_player_ids"]), (squad(), [31]))
         res = self.put(self.alice, {"squad": squad(), "expected_version": 1})  # a new edit is validated fully
         self.assertEqual(sorted(i["code"] for i in res.json()["detail"]["issues"]), ["over_budget", "unknown_player"])
+
+    # --- registration eligibility --------------------------------------------------------------------
+    def set_eligibility(self, unavailable):
+        ids = squad_player_ids(squad()) | {p["id"] for p in self.db["players"].docs}
+        self.db["player_eligibility"].docs[:] = [
+            {"_id": i, "season_id": 77, "player_id": pid, "status": "not_verified" if pid in unavailable else "verified_registered",
+             "selectable": pid not in unavailable} for i, pid in enumerate(sorted(ids))]
+
+    def test_unverified_players_cannot_be_added(self):
+        self.set_eligibility({31})
+        res = self.put(self.alice, {"squad": squad(), "expected_version": None})
+        self.assertEqual(res.status_code, 422)
+        self.assertEqual((res.json()["detail"]["code"], res.json()["detail"]["player_ids"]), ("player_unavailable", [31]))
+        self.assertEqual(self.teams(), [])
+
+    def test_saved_squad_keeps_a_player_who_became_unavailable(self):
+        self.create()
+        self.set_eligibility({31})
+        team = self.alice.get("/api/me/team").json()["team"]
+        self.assertEqual((team["squad"], team["unavailable_player_ids"], team["ineligible_player_ids"]), (squad(), [], [31]))
+        res = self.put(self.alice, {"squad": squad(captain_id=31), "expected_version": 1})  # kept players may stay
+        self.assertEqual(res.status_code, 200, res.text)
+        self.assertIn(31, squad_player_ids(self.teams()[0]["squad"]))
 
     # --- lock enforcement -----------------------------------------------------------------------------
     def test_locked_squads_stay_readable_but_cannot_be_saved(self):

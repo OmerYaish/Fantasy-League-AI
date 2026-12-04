@@ -34,8 +34,11 @@ async def teams(queries: Queries) -> list[Team]:
 
 
 @router.get("/players")
-async def players(queries: Queries, team_id: int | None = None, position: PositionName | None = None) -> list[Player]:
-    return await queries.players(team_id=team_id, position=position)
+async def players(queries: Queries, team_id: int | None = None, position: PositionName | None = None,
+                  include_unavailable: bool = False) -> list[Player]:
+    """Selectable players only. `include_unavailable=true` explicitly adds stored players who are not verified
+    for the official UEFA List A/B (each marked `selectable: false`), for history and saved-squad display."""
+    return await queries.players(team_id=team_id, position=position, include_unavailable=include_unavailable)
 
 
 @router.get("/players/{player_id}")

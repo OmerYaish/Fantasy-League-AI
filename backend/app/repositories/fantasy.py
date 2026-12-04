@@ -26,6 +26,7 @@ from app.models.fantasy import (
     Season,
     Team,
 )
+from app.services.player_eligibility import Eligibility, load_eligibility
 
 M = TypeVar("M", bound=BaseModel)
 
@@ -106,6 +107,15 @@ INDEXES: dict[str, list[IndexModel]] = {
             name="season_round_player_unique",
         ),
     ],
+    # Players deleted by the earlier (deprecated) registration cleanup; the sync never writes them back.
+    "player_exclusions": [
+        IndexModel([("season_id", ASCENDING), ("player_id", ASCENDING)], unique=True, name="season_player_unique"),
+    ],
+    # Season-specific selectability (app.services.player_eligibility), written only by the eligibility refresh.
+    "player_eligibility": [
+        IndexModel([("season_id", ASCENDING), ("player_id", ASCENDING)], unique=True, name="season_player_unique"),
+    ],
+    "maintenance_log": [IndexModel([("at", DESCENDING)], name="at")],
 }
 
 
@@ -187,6 +197,15 @@ class FantasyRepository:
         except DuplicateKeyError:
             return False
         return True
+
+    async def excluded_player_ids(self, season_id: int) -> set[int]:
+        """Players deleted by the earlier registration cleanup; a sync must not write them back."""
+        docs = await self._db.player_exclusions.find({"season_id": season_id}).to_list(None)
+        return {d["player_id"] for d in docs}
+
+    async def eligibility(self, season_id: int) -> Eligibility:
+        """The season's player eligibility (unrestricted while no refresh has been applied)."""
+        return await load_eligibility(self._db, season_id)
 
     async def mark_players_left_pool(self, season_id: int, synced_at: datetime) -> int:
         """Flag players missing from the latest pool instead of deleting them."""

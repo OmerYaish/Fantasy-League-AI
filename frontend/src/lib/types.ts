@@ -124,6 +124,9 @@ export interface Player {
   official_stats: Record<string, StatComponent> | null;
   last_round: PlayerRoundPoints | null;
   season_stats?: PlayerSeasonStats | null;
+  /** Season eligibility: false for a stored player not verified for UEFA's official List A/B (never selectable). */
+  selectable?: boolean | null;
+  eligibility_status?: string | null;
 }
 
 export type AppearanceStatus = "official" | "rejected" | "verified" | "uncertain" | "unverified";

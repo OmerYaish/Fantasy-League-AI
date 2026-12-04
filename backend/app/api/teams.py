@@ -154,12 +154,15 @@ def _formation(squad: dict[str, Any]) -> str | None:
         return None
 
 
-def team_body(team: TeamRecord | None, unavailable: list[int] | None = None) -> dict[str, Any] | None:
+def team_body(team: TeamRecord | None, unavailable: list[int] | None = None,
+              ineligible: list[int] | None = None) -> dict[str, Any] | None:
     if team is None:
         return None
     return {"name": team.name, "squad": team.squad, "version": team.version, "formation": _formation(team.squad),
             "created_at": team.created_at.isoformat(), "updated_at": team.updated_at.isoformat(),
-            "unavailable_player_ids": unavailable or []}
+            "unavailable_player_ids": unavailable or [],
+            # Saved players not verified for the official UEFA List A/B: kept in the squad, but not selectable again.
+            "ineligible_player_ids": ineligible or []}
 
 
 def _ids(squad: dict[str, Any]) -> list[int]:
@@ -185,15 +188,18 @@ async def my_team(user: CurrentUser, repo: Repo, teams: Teams, observed: Observe
     season = await current_season(repo)
     team = await teams.get(user.key, season.id)
     unavailable: list[int] = []
+    ineligible: list[int] = []
     if team is not None:
         # A saved squad is returned as saved: changed prices or metadata never invalidate it on load.
         ids = _ids(team.squad)
         pool = await repo.pool_players_by_id(season.id, ids)
         unavailable = sorted(set(ids) - set(pool))
+        # Eligibility never removes a saved player; it is only reported.
+        ineligible = (await repo.eligibility(season.id)).unavailable_ids(set(ids) - set(unavailable))
     window, matchdays = await schedule_for(repo, observed, season, now)
     baseline = transfer_baseline(team, matchdays, now)
     transfers = transfer_status(team.squad if team else None, baseline, TransferPolicy.for_season(season), upcoming_round(window))
-    return JSONResponse({"season_id": season.id, "team": team_body(team, unavailable), "window": window.as_dict(),
+    return JSONResponse({"season_id": season.id, "team": team_body(team, unavailable, ineligible), "window": window.as_dict(),
                          "transfers": transfers.as_dict()}, headers=NO_STORE)
 
 
@@ -227,9 +233,18 @@ async def save_my_team(body: TeamSaveIn, user: CurrentUser, _: SameOrigin, repo:
     if issues:
         return error(422, "invalid_squad", issues[0].message, issues=[i.as_dict() for i in issues])
 
+    # Only players verified for the official UEFA List A/B may be added. A player already in the saved squad
+    # is kept even if no longer selectable (a saved squad is never changed behind the user's back).
+    saved = await teams.get(user.key, season.id)
+    already = set(_ids(saved.squad)) if saved is not None else set()
+    blocked = [pid for pid in (await repo.eligibility(season.id)).unavailable_ids(ids) if pid not in already]
+    if blocked:
+        return error(422, "player_unavailable", "שחקן שאינו רשום בסגל הרשמי של ליגת האלופות אינו זמין לבחירה.",
+                     player_ids=blocked)
+
     # Transfers are counted by the server from player ids against the squad of the user's last locked
     # matchday; nothing the client sends about transfers is used.
-    baseline = transfer_baseline(await teams.get(user.key, season.id), matchdays, now)
+    baseline = transfer_baseline(saved, matchdays, now)
     policy = TransferPolicy.for_season(season)
     transfers = transfer_status(body.squad.canonical(), baseline, policy, upcoming_round(window))
     if transfers.rules_unavailable:

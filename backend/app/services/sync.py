@@ -84,6 +84,10 @@ class SyncSummary:
     dry_run: bool = False
     reconstruction: list[str] = field(default_factory=list)
     snapshot_status: str = ""
+    excluded_players: int = 0  # pool players skipped because the earlier registration cleanup deleted them
+    unverified_players: int = 0  # pool players stored but not selectable: no verified_registered eligibility (enforced seasons)
+    new_unverified: list[int] = field(default_factory=list)  # of those, players no eligibility refresh has decided yet
+    excluded_with_matches: list[int] = field(default_factory=list)  # excluded players who appear in match data
 
     def format(self) -> str:
         lines = [f"Season {self.season_id}, current round {self.current_round_id}" + (" (dry run, nothing written)" if self.dry_run else "")]
@@ -97,6 +101,15 @@ class SyncSummary:
             lines.append(f"  players no longer in pool: {self.players_left_pool}")
             if self.out_of_scope_fixtures:
                 lines.append(f"  kept reconstructed rows of fixtures no longer completed: {self.out_of_scope_fixtures}")
+            if self.excluded_players:
+                lines.append(f"  excluded players skipped (not registered, see player_exclusions): {self.excluded_players}")
+            if self.unverified_players:
+                lines.append(f"  pool players stored but not selectable (not verified for UEFA List A/B): {self.unverified_players}")
+            if self.new_unverified:
+                lines.append(f"  new Sport5 players without an eligibility decision (unavailable until a refresh verifies them): "
+                             f"{len(self.new_unverified)} {self.new_unverified[:10]}")
+            if self.excluded_with_matches:
+                lines.append(f"  WARNING: excluded players appear in match data, re-check registration: {self.excluded_with_matches}")
         if self.snapshot_status:
             lines.append(f"  pool snapshot: {self.snapshot_status}")
         lines.extend(self.reconstruction)
@@ -247,6 +260,22 @@ async def write_season_data(repo: FantasyRepository, data: SeasonData, synced_at
     written, removed = summary.written, summary.removed
 
     await repo.ensure_indexes()
+    # Players deleted by the earlier registration cleanup stay out of the players and season stats collections;
+    # match rows are history and are kept, but a match by an excluded player is reported for review.
+    # Every other Sport5 player is stored and updated as Sport5 reports it. Selectability is NOT decided here:
+    # it lives in player_eligibility (written only by the eligibility refresh), which this sync never writes, so
+    # a new Sport5 player stays unavailable until a refresh verifies them against the official UEFA lists.
+    excluded = await repo.excluded_player_ids(season_id)
+    pool_players = [p for p in data.players if p.id not in excluded]
+    season_stats = {pid: s for pid, s in rec.season_stats.items() if pid not in excluded}
+    summary.excluded_players = len(data.players) - len(pool_players)
+    eligibility = await repo.eligibility(season_id)
+    if eligibility.enforced:
+        summary.unverified_players = len(eligibility.unavailable_ids(p.id for p in pool_players))
+        summary.new_unverified = sorted(p.id for p in pool_players if p.id not in eligibility.records)
+    played = {d["player_id"] for d in match_documents(rec, season_id)} | {
+        d["player_id"] for d in official_detail_documents(data.official_details, season_id)[0]}
+    summary.excluded_with_matches = sorted(played & excluded)
     written["rounds"] = await repo.upsert(
         "rounds", [to_document(r, season_id=season_id) for r in data.season.rounds], ("season_id", "id"), synced_at
     )
@@ -257,7 +286,7 @@ async def write_season_data(repo: FantasyRepository, data: SeasonData, synced_at
         "fixtures", [to_document(f, season_id=season_id) for f in data.fixtures], ("season_id", "id"), synced_at
     )
     written["players"] = await repo.upsert(
-        "players", [to_document(p, season_id=season_id, in_pool=True) for p in data.players], ("season_id", "id"), synced_at
+        "players", [to_document(p, season_id=season_id, in_pool=True) for p in pool_players], ("season_id", "id"), synced_at
     )
     summary.players_left_pool = await repo.mark_players_left_pool(season_id, synced_at)
 
@@ -285,7 +314,7 @@ async def write_season_data(repo: FantasyRepository, data: SeasonData, synced_at
     )
     written["player_season_stats"] = await repo.upsert(
         "player_season_stats",
-        [to_document(stats, season_id=season_id, player_id=pid) for pid, stats in rec.season_stats.items()],
+        [to_document(stats, season_id=season_id, player_id=pid) for pid, stats in season_stats.items()],
         ("season_id", "player_id"),
         synced_at,
     )

@@ -65,8 +65,14 @@ function lineupError(squad: Squad, position: Position, rules: SquadRules): strin
 }
 
 /** Budget, club limit and duplicate checks shared by every addition. */
+/** Only players verified for UEFA's official List A/B may be added (unknown eligibility: the server decides). */
+export function isSelectable(player: Player): boolean {
+  return player.selectable !== false;
+}
+
 function additionError(squad: Squad, player: Player, players: Map<number, Player>, rules: SquadRules): string | null {
   if (squadPlayerIds(squad).includes(player.id)) return "השחקן כבר נמצא בקבוצה.";
+  if (!isSelectable(player)) return "השחקן אינו רשום בסגל הרשמי של ליגת האלופות, ולכן אינו זמין לבחירה.";
   if (!player.position) return "לשחקן אין עמדה ידועה, ולכן אי אפשר להוסיף אותו.";
   if (player.price === null) return "לשחקן אין מחיר ידוע, ולכן אי אפשר להוסיף אותו.";
   if (rules.budget !== null) {

@@ -189,3 +189,13 @@ describe("captain and vice-captain", () => {
     expect(validateSquad(benched, players, RULES).issues).toContain("יש לבחור סגן קפטן מההרכב הפותח.");
   });
 });
+
+describe("registration eligibility", () => {
+  it("never adds a player who is not verified for the official UEFA lists", () => {
+    const unverified = { ...player("GK"), selectable: false, eligibility_status: "not_verified" };
+    const res = addPlayer(EMPTY_SQUAD, PITCH("GK"), unverified, pool([unverified]), RULES);
+    expect(res.ok).toBe(false);
+    const verified = { ...player("GK"), selectable: true, eligibility_status: "verified_registered" };
+    expect(addPlayer(EMPTY_SQUAD, PITCH("GK"), verified, pool([verified]), RULES).ok).toBe(true);
+  });
+});

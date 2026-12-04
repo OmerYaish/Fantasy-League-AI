@@ -160,7 +160,8 @@ class PlayerSeasonStats(BaseModel):
 
 
 class Player(BaseModel):
-    NOT_STORED: ClassVar[frozenset[str]] = frozenset({"portrait_url"})  # API-only fields, left out of MongoDB documents
+    # API-only fields, left out of MongoDB player documents (so no Sport5 sync can ever write them).
+    NOT_STORED: ClassVar[frozenset[str]] = frozenset({"portrait_url", "selectable", "eligibility_status"})
 
     id: int
     team_id: int
@@ -173,6 +174,10 @@ class Player(BaseModel):
     # Local-only UEFA portrait for a verified player match (see app.services.portraits); None otherwise.
     # Never stored with the player: it is attached by the API from a separate mapping file.
     portrait_url: str | None = None
+    # Season eligibility (app.services.player_eligibility), attached by the API: only verified_registered players
+    # (official UEFA List A/B) are selectable. None/None when not attached.
+    selectable: bool | None = None
+    eligibility_status: str | None = None
     # Raw Sport5 availability codes; their meanings are not documented, so they are not interpreted.
     injured_status_code: int | None
     expelled_status_code: int | None

@@ -188,6 +188,13 @@ async def build_freeze(repo, season_id: int, round_index: int, model_names: Iter
         raise FreezeError("the round already has results; it cannot be frozen prospectively")
     check_feature_rows(md.features, md.ref.cutoff_at, bt.dataset_version)
     eligible, excluded_counts = _eligible(md.features, bt.duplicate_identities)
+    # New predictions cover only players selectable this season (official UEFA List A/B, see
+    # app.services.player_eligibility). Training rows and earlier freezes are history and are not filtered.
+    registration = await repo.eligibility(season_id)
+    unregistered = {r["player_id"] for r in eligible if not registration.is_selectable(r["player_id"])}
+    if unregistered:
+        eligible = [r for r in eligible if r["player_id"] not in unregistered]
+        excluded_counts["not_registered"] += len(unregistered)
     training = _training(mds, md, bt)
     check_training(training, md.ref)
     late = [m for m in training.matchdays if m.last_kickoff + RESULT_DELAY > now_local]
@@ -198,7 +205,8 @@ async def build_freeze(repo, season_id: int, round_index: int, model_names: Iter
         raise FreezeError(f"unexpected position sources (retrospective inputs) for players {retro[:5]}")
     eligible_ids = {r["player_id"] for r in eligible}
     excluded = [{"player_id": r["player_id"], "team_id": r["team_id"],
-                 "reason": "stale_pool_entry" if r.get("missing_status_code") == 2 else "duplicate_identity"}
+                 "reason": "not_registered" if r["player_id"] in unregistered
+                 else "stale_pool_entry" if r.get("missing_status_code") == 2 else "duplicate_identity"}
                 for r in md.features if r["player_id"] not in eligible_ids]
 
     view = freeze([_model_view(r) for r in eligible])
@@ -260,6 +268,8 @@ async def build_freeze(repo, season_id: int, round_index: int, model_names: Iter
                 "max_source_kickoff": r.get("max_source_kickoff"),
             }) for r in sorted(eligible, key=lambda x: x["player_id"])],
             "position_sources": dict(Counter(r.get("position_source") for r in eligible)),
+            "registration": {"enforced": registration.enforced,
+                             "refresh_ids": sorted({d.get("refresh_id") for d in registration.records.values()} - {None})},
         },
         "models": models,
         "policy": {"strict": True, "retrospective_positions": "never used",

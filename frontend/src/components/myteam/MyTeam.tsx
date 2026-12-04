@@ -12,7 +12,7 @@ import { loginPageHref } from "@/lib/auth";
 import { edit, initialDraft, isDirty, saveBlockers, transferSummary, type DraftState } from "@/lib/draft";
 import { shortName } from "@/lib/format";
 import { rulesFromSeason, type SlotTarget } from "@/lib/lineup";
-import { addPlayer, moveToBench, moveToStarters, removePlayer, setCaptain, squadPlayerIds, swapWithStarter, validateSquad, type EditResult } from "@/lib/squad";
+import { addPlayer, isSelectable, moveToBench, moveToStarters, removePlayer, setCaptain, squadPlayerIds, swapWithStarter, validateSquad, type EditResult } from "@/lib/squad";
 import { lockReason as windowLockReason, nextRefreshMs, windowState, type SquadWindowDto } from "@/lib/transferWindow";
 import {
   adoptGuestDraft,
@@ -103,7 +103,7 @@ export default function MyTeam() {
   useEffect(() => {
     const controller = new AbortController();
     const { signal } = controller;
-    Promise.all([api.season(signal), api.teams(signal), api.fixtures(signal), api.players(signal)])
+    Promise.all([api.season(signal), api.teams(signal), api.fixtures(signal), api.squadPlayers(signal)])
       .then(([season, teams, fixtures, players]) => setState({ status: "ready", data: { season, teams, fixtures, players } }))
       .catch((err: unknown) => {
         if (!signal.aborted) setState({ status: "error", message: err instanceof Error ? err.message : "שגיאה לא ידועה" });
@@ -163,6 +163,8 @@ export default function MyTeam() {
         if (synced.adopted) setNotice({ tone: "success", text: "הטיוטה שבניתם כאורחים שוחזרה. שמרו כדי לשייך אותה לחשבון." });
         else if (synced.removedIds.length) {
           setNotice({ tone: "error", text: `${synced.removedIds.length} שחקנים מהקבוצה השמורה אינם זמינים עוד והוסרו מהטיוטה. השלימו את הקבוצה ושמרו.` });
+        } else if (res.team?.ineligible_player_ids?.length) {
+          setNotice({ tone: "error", text: `${res.team.ineligible_player_ids.length} שחקנים בקבוצה השמורה אינם רשומים בסגל הרשמי של ליגת האלופות. הם נשארים בקבוצה, אך לא ניתן לבחור בהם מחדש לאחר הסרה.` });
         }
       },
       (err: unknown) => {
@@ -266,6 +268,7 @@ export default function MyTeam() {
   }
 
   const { season, teams, players } = state.data;
+  const selectablePlayers = players.filter(isSelectable);
   const squad = draft.working;
   const current = season.rounds.find((r) => r.id === season.current_round_id) ?? null;
   const squadIds = squadPlayerIds(squad);
@@ -498,7 +501,7 @@ export default function MyTeam() {
       {addTarget && (
         <AddPlayersPanel
           target={addTarget}
-          players={players}
+          players={selectablePlayers}
           teams={teams}
           clubs={clubs}
           teamName={teamName}
