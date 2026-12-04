@@ -517,6 +517,131 @@ async def run_migrate_round_entries(dry_run: bool) -> int:
     return 1 if any(item.action == "changed" for _, item in planned) else 0
 
 
+async def _squad_context(db, now):
+    """(season, matchdays or [], team docs, warning). An unverifiable schedule leaves matchdays empty."""
+    from app.repositories.teams import TeamStore
+
+    repo = FantasyRepository(db)
+    season = await repo.latest_season()
+    if season is None:
+        return None, [], [], None
+    warning = None
+    try:
+        _, matchdays = await _season_schedule(db, now)
+    except DeadlineUnverifiable as exc:
+        matchdays, warning = [], f"matchday schedule not verifiable ({exc})"
+    return season, matchdays, await TeamStore(db).season_team_docs(season.id), warning
+
+
+def _print_points_report(report) -> None:
+    s = report.summary()
+    req = s["requests"]
+    print(f"Season {s['season_id']} official points{' (dry run: nothing written)' if s['dry_run'] else ''}: "
+          f"{req['total']} Sport5 request(s) {req['requests']} in {req['seconds']}s, {req['retries']} retr(y/ies)"
+          + (f", failures {req['failures']}" if req["failures"] else ""))
+    d = s["detail"]
+    print(f"  player detail: {d['planned']} needed, {d['fetched']} fetched, {d['not_fetched_cap']} over the cap, "
+          f"{d['skipped_final_stored']} skipped (final detail already stored)")
+    for r in s["rounds"]:
+        rnd = r["round"]
+        print(f"  round {rnd['round_id']}: complete={rnd['complete']} final_after={rnd['final_after']} "
+              f"unfinished={rnd['unfinished_fixture_ids']} skip_points={rnd['skip_points_fixture_ids']}")
+        print(f"    match sheets: complete={rnd['sheets_complete']} players listed {rnd['sheet_players']} "
+              f"missing for fixtures {rnd['missing_sheet_fixture_ids'] or 'none'}")
+        print(f"    players {r['players']}, with points {r['with_points']}, finality {r['finality']}, changes {r['changes']}")
+        print(f"    completeness {r['completeness']}, stats row {r['stats_row']}")
+        print(f"    participation/evidence {r['participation']}")
+        print(f"    squad players {r['squad_players']}, unresolved {len(r['squad_players_unresolved'])}; "
+              f"conflicts {r['conflicts']}; unknown stat categories {r['unknown_stat_categories'] or 'none'}")
+    if s["write_conflicts"]:
+        print(f"  {s['write_conflicts']} record(s) changed concurrently and were not written; re-run.")
+
+
+async def run_sync_round_points(round_ids: list[int], dry_run: bool, max_detail: int | None, delay: float, refresh: bool) -> int:
+    from app.repositories.scoring import OfficialPointsStore
+    from app.services.matchday_scoring import squad_player_ids, squads_for_round
+    from app.services.official_points_sync import RoundNotPlayable, sync_round_points
+
+    mongo, failure = _connect("Official points sync")
+    if failure:
+        print(failure, file=sys.stderr)
+        return 1
+    if mongo is None:
+        print("MONGODB_URI is not set (see backend/.env.example).", file=sys.stderr)
+        return 2
+    db = mongo[settings.mongodb_database]
+    client = Sport5Client(settings.sport5_api_base_url, settings.sport5_timeout_seconds)
+    try:
+        season, matchdays, team_docs, warning = await _squad_context(db, now_utc())
+        if season is None:
+            print("No season has been synchronized yet.", file=sys.stderr)
+            return 1
+        if warning:
+            print(f"WARNING: {warning}; fantasy-squad players get no detail priority.", file=sys.stderr)
+        squads = {rid: {pid for _, _, s in squads_for_round(team_docs, matchdays, rid).values() for pid in squad_player_ids(s.squad)}
+                  for rid in round_ids} if matchdays else {}
+        store = OfficialPointsStore(db)
+        if not dry_run:
+            await store.ensure_indexes()
+        report = await sync_round_points(client, store, season.id, round_ids, squad_players=squads, dry_run=dry_run,
+                                         now=now_utc, max_detail_requests=(0 if dry_run else 100) if max_detail is None else max_detail,
+                                         detail_delay=delay, refresh=refresh)
+    except RoundNotPlayable as exc:
+        print(f"Not run: {exc}.", file=sys.stderr)
+        return 1
+    except Sport5Error as exc:
+        print(f"Sport5 request failed ({type(exc).__name__}: {exc}); nothing more was written. Safe to re-run.", file=sys.stderr)
+        return 1
+    except PyMongoError as exc:
+        print(f"Official points sync interrupted by a database error (safe to re-run): {type(exc).__name__}", file=sys.stderr)
+        return 1
+    finally:
+        client.close()
+        await mongo.close()
+    _print_points_report(report)
+    return 1 if report.write_conflicts else 0
+
+
+async def run_score_round(round_id: int, dry_run: bool) -> int:
+    from app.repositories.scoring import MatchdayResultsStore, OfficialPointsStore
+    from app.services.matchday_scoring import RoundNotLocked, score_round, summarize
+
+    mongo, failure = _connect("Matchday scoring")
+    if failure:
+        print(failure, file=sys.stderr)
+        return 1
+    if mongo is None:
+        print("MONGODB_URI is not set (see backend/.env.example).", file=sys.stderr)
+        return 2
+    db = mongo[settings.mongodb_database]
+    try:
+        now = now_utc()
+        season, matchdays, team_docs, warning = await _squad_context(db, now)
+        if season is None:
+            print("No season has been synchronized yet.", file=sys.stderr)
+            return 1
+        if warning:
+            print(f"Scoring not run: {warning}.", file=sys.stderr)
+            return 1
+        results = MatchdayResultsStore(db)
+        if not dry_run:
+            await results.ensure_indexes()
+        items = await score_round(team_docs, matchdays, OfficialPointsStore(db), results, season.id, round_id, now,
+                                  dry_run=dry_run)
+    except RoundNotLocked as exc:
+        print(f"Not run: {exc}.", file=sys.stderr)
+        return 1
+    except PyMongoError as exc:
+        print(f"Matchday scoring interrupted by a database error (safe to re-run): {type(exc).__name__}", file=sys.stderr)
+        return 1
+    finally:
+        await mongo.close()
+    print(f"Season {season.id} round {round_id} scoring{' (dry run: nothing written)' if dry_run else ''}: {summarize(items)}")
+    for item in items:
+        print("  " + item.format())
+    return 1 if any(i.action == "conflict" for i in items) else 0
+
+
 async def run_evaluate_freeze(path: Path, expected_sha: str | None, json_path: Path | None, allow_version_mismatch: bool) -> int:
     """Read-only: verifies the freeze, builds the round's results in memory and scores the frozen predictions."""
     mongo = create_client(settings)
@@ -668,11 +793,24 @@ def main(argv: list[str] | None = None) -> int:
     mg = commands.add_parser("migrate-round-entries", help="record per-round entries of teams saved before Step 17D.5")
     mg.add_argument("--dry-run", action="store_true", help="list exactly what would be written; writes nothing")
     commands.add_parser("rounds-check", help="read-only: schedule verification and stage-rule readiness")
+    rp = commands.add_parser("sync-round-points", help="copy Sport5's official player points and statistics for matchdays")
+    rp.add_argument("--round", dest="rounds", type=int, action="append", required=True, help="round id (repeatable)")
+    rp.add_argument("--dry-run", action="store_true", help="fetch and compare; write nothing (no detail requests by default)")
+    rp.add_argument("--max-detail-requests", type=int, default=None, help="cap on Players/GetPlayerData (default: 0 dry run, 100 write)")
+    rp.add_argument("--detail-delay", type=float, default=1.0, help="seconds between detail requests")
+    rp.add_argument("--refresh", action="store_true", help="re-fetch detail even when a final detail record is stored")
+    sr = commands.add_parser("score-round", help="user matchday results from saved entries and official points")
+    sr.add_argument("--round", type=int, required=True)
+    sr.add_argument("--dry-run", action="store_true", help="compute and print; write nothing")
     args = parser.parse_args(argv)
     if args.command == "migrate-round-entries":
         return asyncio.run(run_migrate_round_entries(args.dry_run))
     if args.command == "rounds-check":
         return asyncio.run(run_rounds_check())
+    if args.command == "sync-round-points":
+        return asyncio.run(run_sync_round_points(args.rounds, args.dry_run, args.max_detail_requests, args.detail_delay, args.refresh))
+    if args.command == "score-round":
+        return asyncio.run(run_score_round(args.round, args.dry_run))
     if args.command == "freeze-predictions":
         return asyncio.run(run_freeze_predictions(args.season_id, args.round_index, args.models.split(","), args.out, args.allow_additional))
     if args.command == "evaluate-freeze":

@@ -638,6 +638,9 @@ vice-captain); prices, clubs and positions stay in the player records. Unsaved d
 | `GET /api/me/team` | The user's saved squad and its `version`, or `team: null`. A saved squad is returned as saved, even if prices or player data changed since. |
 | `PUT /api/me/team` | Create (`expected_version: null`) or update (`expected_version: n`). Same-origin only. |
 | `GET /api/me/locks` | Read-only: the squad that applied to each of the user's locked matchdays this season, with `carried_from_round_id` when a missed matchday used an earlier entry (no user id is accepted). |
+| `GET /api/players/{id}/rounds` | Public, read-only: the player's official Sport5 points, participation and finality per captured matchday. |
+| `GET /api/players/{id}/rounds/{round_id}` | Public, read-only: one matchday's official points and every Sport5 statistic (count and Sport5's own category points; `available: false` when Sport5 did not send it), per-match participation, `completeness`, finality and revision. `points` is null unless Sport5 sent it (`points_reported`); `participation_basis` says whether non-participation was reported by Sport5 or inferred from complete match sheets. |
+| `GET /api/me/results` | Read-only: the signed-in user's own matchday results (squad source round, player contributions, substitutions, effective captain, total, status). |
 
 `PUT` answers `422` with Hebrew issues when the squad breaks a rule (validated against the stored player
 data: 15 distinct pool players, 11 starters in 1 GK / 3–5 DEF / 3–5 MID / 1–3 FWD, one substitute per
@@ -733,6 +736,40 @@ the database clock before that matchday's deadline; the current squad, version a
 changed. Output shows a hashed team reference only. No scheduler is needed: locks need no job, and the
 migration runs once. The old `squad_locks` and `matchday_locks` collections are no longer used (dropping
 them is a separate, approved action).
+
+### Official points and matchday scoring (Step 17E.2)
+
+Sport5 is the only source of player fantasy points: nothing is reconstructed from match events for users.
+`official_round_points` keeps, per season, round and player, Sport5's points, participation with its
+evidence, whether Sport5 sent a stats row for that round (`stats_row`: present / absent / unknown), the
+round's `statsData` exactly as sent (counts and Sport5's per-category points), per-match `hasPlayed`, the
+source endpoint, capture time, `completeness`, finality and a revision; superseded versions go to
+`official_round_point_revisions`. It is separate from the prediction data.
+
+Participation is `played`, `did_not_play` or `no_data`, only from explicit Sport5 evidence: statsData
+(`OpenLineup`/`SubstituteIn`), per-match `hasPlayed`, and the match sheets in `Leagues/Get`
+(`GameCompositionModel`: starters, bench, substitutions). A player on no match sheet counts as
+`did_not_play` only when every match of the round is finished and every club's sheet is present; a missing
+stats row alone never does. Disagreeing sources give `no_data` (`conflict`). `completeness` is `complete`,
+`partial` (participation known, points or statistics missing: fetched with a detail request) or `no_data`.
+
+Sport5 has no finality flag. A record is `final` only when it is complete, every match of the round is
+finished, and it was captured at or after 16:00 Israel time the day after the last match (Sport5's stated
+update time); elapsed time never upgrades a stored record, and corrections after that are new revisions.
+
+`matchday_results` (one per user, season and round, revisions in `matchday_result_revisions`) applies only
+Sport5's team rules to the squad entry of that matchday (carry-forward included, nothing before a user's
+first entry): starters' points, same-position bench substitutes for starters who did not play, captain x2
+(negative points too), vice-captain x2 when the captain did not play. Missing points or unknown
+participation give `incomplete` with no total. Scoring is a separate command and never affects the
+transfer window.
+
+```bash
+python -m app.cli sync-round-points --round 290 --dry-run   # latest round: 2 Sport5 requests, no detail, writes nothing
+python -m app.cli sync-round-points --round 290             # write (needs approval); detail capped at 100, 1 s apart
+python -m app.cli score-round --round 290 --dry-run         # read-only results preview
+python -m app.cli score-round --round 290                   # write matchday_results (needs approval)
+```
 
 ## Documentation Map
 
