@@ -4,23 +4,14 @@ import { useEffect, useState } from "react";
 
 import Icon from "@/components/ui/Icon";
 import { api, ApiError } from "@/lib/api";
-import { formatAverage, formatPoints, formatPrice, POSITION_LABEL } from "@/lib/format";
+import { formatPoints, formatPrice, POSITION_LABEL } from "@/lib/format";
 import { formatDateTime, sport5TimeToMs } from "@/lib/time";
 import type { Player, PlayerDetail, Team } from "@/lib/types";
 
-import MatchdayPoints from "./MatchdayPoints";
+import OfficialMatchday from "./OfficialMatchday";
 import PlayerPortrait, { Crest } from "./PlayerPortrait";
 
 type LoadState = { status: "loading" } | { status: "ready"; detail: PlayerDetail } | { status: "error"; message: string };
-
-function Figure({ label, value }: { label: string; value: string }) {
-  return (
-    <div className="bg-ink-900 px-3 py-2.5">
-      <dt className="text-xs font-semibold text-ink-300">{label}</dt>
-      <dd className="num mt-0.5 text-figure font-extrabold leading-none">{value}</dd>
-    </div>
-  );
-}
 
 /** Player information from GET /api/players/{id}. `actions` is reserved for squad actions (captain, bench). */
 export default function PlayerDetails({
@@ -99,30 +90,31 @@ export default function PlayerDetails({
 
       {stats && (
         <>
-          <dl className="grid grid-cols-3 gap-px overflow-hidden rounded-md border border-ink-700 bg-ink-700">
-            <Figure label="נקודות העונה" value={formatPoints(stats.official_points)} />
-            <Figure label="ממוצע להופעה" value={formatAverage(stats.average_points)} />
-            <Figure label="הופעות" value={formatPoints(stats.appearances)} />
-          </dl>
-          <div className="flex items-center gap-3 rounded-md border border-ink-700 px-3 py-2.5">
-            {next && <Crest src={clubs.get(next.opponent_team_id)?.logo_url} size={36} />}
-            <div className="min-w-0 text-sm">
-              <p className="text-xs font-semibold text-ink-300">המשחק הבא</p>
-              {next ? (
-                <p>
-                  {next.is_home ? "בבית מול " : "בחוץ מול "}
-                  <span className="font-bold">{teamName(next.opponent_team_id)}</span>
-                  {nextKickoff !== null && <span className="block text-xs text-ink-300">{formatDateTime(nextKickoff)}</span>}
-                </p>
-              ) : (
-                <p>אין משחק מתוכנן</p>
-              )}
+          {/* Only Sport5's own season total is summarized here. Appearance counts and per-appearance averages
+              come from lineups this app rebuilds, so they are not shown (they stay stored for predictions). */}
+          <div className="flex items-stretch overflow-hidden rounded-md border border-ink-700">
+            <dl className="shrink-0 border-e border-ink-700 bg-ink-900 px-3 py-2.5">
+              <dt className="text-xs font-semibold text-ink-300">נקודות העונה</dt>
+              <dd className="num mt-0.5 text-figure font-extrabold leading-none">{formatPoints(stats.official_points)}</dd>
+              <dd className="mt-1 text-2xs text-ink-400">לפי ספורט5</dd>
+            </dl>
+            <div className="flex min-w-0 items-center gap-3 px-3 py-2.5">
+              {next && <Crest src={clubs.get(next.opponent_team_id)?.logo_url} size={36} />}
+              <div className="min-w-0 text-sm">
+                <p className="text-xs font-semibold text-ink-300">המשחק הבא</p>
+                {next ? (
+                  <p>
+                    {next.is_home ? "בבית מול " : "בחוץ מול "}
+                    <span className="font-bold">{teamName(next.opponent_team_id)}</span>
+                    {nextKickoff !== null && <span className="block text-xs text-ink-300">{formatDateTime(nextKickoff)}</span>}
+                  </p>
+                ) : (
+                  <p>אין משחק מתוכנן</p>
+                )}
+              </div>
             </div>
           </div>
-          <section>
-            <h3 className="display mb-2 text-lg">נקודות לפי מחזור</h3>
-            <MatchdayPoints rounds={stats.rounds} matches={stats.matches} teamName={teamName} />
-          </section>
+          <OfficialMatchday playerId={playerId} />
         </>
       )}
 

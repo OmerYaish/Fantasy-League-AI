@@ -14,10 +14,14 @@ from typing import Any
 from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
 
-from app.api.auth import NO_STORE, CurrentUser
-from app.api.teams import Repo, current_season
+from app.api.auth import NO_STORE, CurrentUser, Now
+from app.api.teams import Repo, current_season, feed_deadline
 from app.core.database import DatabaseNotConfiguredError
 from app.repositories.scoring import MatchdayResultsStore, OfficialPointsStore
+from app.repositories.teams import TeamStore
+from app.services.deadlines import DeadlineUnverifiable
+from app.services.matchday_status import matchday_statuses
+from app.services.squad_window import matchday_schedule
 from app.services.stat_catalog import category_points_sum, display
 
 router = APIRouter(tags=["points"])
@@ -111,7 +115,20 @@ def result_body(doc: dict[str, Any]) -> dict[str, Any]:
 
 
 @router.get("/me/results")
-async def my_results(user: CurrentUser, request: Request, repo: Repo) -> JSONResponse:
+async def my_results(user: CurrentUser, request: Request, repo: Repo, now: Now) -> JSONResponse:
+    """The user's stored results, plus `matchdays`: every scheduled matchday's state (services/matchday_status.py),
+    so a completed matchday awaiting scoring is told apart from one the user never entered. `matchdays` is null
+    when the schedule cannot be verified (fail closed: nothing is then claimed pending or missing).
+    Read-only: no index creation and no observed-lock markers (unlike the team endpoints)."""
     season = await current_season(repo)
-    docs = await MatchdayResultsStore(_db(request)).for_user(user.key, season.id)
-    return JSONResponse({"season_id": season.id, "results": [result_body(d) for d in docs]}, headers=NO_STORE)
+    db = _db(request)
+    docs = await MatchdayResultsStore(db).for_user(user.key, season.id)
+    try:
+        matchdays, _ = matchday_schedule(season.rounds, await repo.fixtures(season.id), now, feed_deadline(season))
+    except DeadlineUnverifiable:
+        statuses = None
+    else:
+        team = await TeamStore(db).get(user.key, season.id)
+        statuses = matchday_statuses(team, matchdays, (d["round_id"] for d in docs), now)
+    return JSONResponse({"season_id": season.id, "server_time": now.isoformat(),
+                         "results": [result_body(d) for d in docs], "matchdays": statuses}, headers=NO_STORE)

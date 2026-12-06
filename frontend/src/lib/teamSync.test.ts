@@ -221,6 +221,16 @@ describe("team API", () => {
     expect(invalid.details.issues?.[0].code).toBe("duplicate_player");
   });
 
+  it("loads the signed-in user's results and matchday states without sending any owner id; guests get 401", async () => {
+    const matchdays = [{ round_id: 290, round_index: 6, state: "awaiting_score", entered: true, entry_round_id: 289, locks_at: null, completed_at: null }];
+    const fetchImpl = respond(200, { season_id: 12, results: [], matchdays });
+    const res = await teamApi.results(undefined, fetchImpl);
+    expect(res.matchdays?.[0].state).toBe("awaiting_score");
+    expect(fetchImpl).toHaveBeenCalledWith("/api/me/results", expect.objectContaining({ credentials: "same-origin", cache: "no-store" }));
+    const guest = (await teamApi.results(undefined, respond(401, { detail: "not_authenticated" })).catch((e: unknown) => e)) as TeamApiError;
+    expect(guest.kind).toBe("unauthenticated");
+  });
+
   it("reports a network failure without losing anything", async () => {
     const err = (await teamApi.load(undefined, vi.fn(async () => { throw new TypeError("offline"); })).catch((e: unknown) => e)) as TeamApiError;
     expect(err.kind).toBe("network");

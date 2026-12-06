@@ -11,6 +11,7 @@ import { api, teamApi, TeamApiError, type SavedTeamDto, type TransfersDto } from
 import { loginPageHref } from "@/lib/auth";
 import { edit, initialDraft, isDirty, saveBlockers, transferSummary, type DraftState } from "@/lib/draft";
 import { shortName } from "@/lib/format";
+import { headerFigures, rowHint, seasonTotalView, type MatchdayResultDto, type MatchdayStatusDto } from "@/lib/matchdayResults";
 import { rulesFromSeason, type SlotTarget } from "@/lib/lineup";
 import { addPlayer, isSelectable, moveToBench, moveToStarters, removePlayer, setCaptain, squadPlayerIds, swapWithStarter, validateSquad, type EditResult } from "@/lib/squad";
 import { lockReason as windowLockReason, nextRefreshMs, windowState, type SquadWindowDto } from "@/lib/transferWindow";
@@ -57,6 +58,9 @@ function pointsMatchday(season: Season, fixtures: Fixture[]): number | null {
   const played = season.rounds.filter((r) => finished.has(r.id));
   return played.length ? played[played.length - 1].id : null;
 }
+
+/** The header's results request: no figure is shown until it is ready, and none is invented on error. */
+type ResultsState = { status: "loading" } | { status: "error" } | { status: "ready"; results: MatchdayResultDto[]; matchdays: MatchdayStatusDto[] | null };
 
 export default function MyTeam() {
   const [state, setState] = useState<LoadState>({ status: "loading" });
@@ -182,6 +186,23 @@ export default function MyTeam() {
     return () => controller.abort();
   }, [teamKey, pool, refreshAuth]);
 
+  // Signed in: the user's own stored matchday results, read only for the header's two scoring figures.
+  const [resultsLoad, setResultsLoad] = useState<{ key: string; state: ResultsState } | null>(null);
+  const resultsKey = userId === null ? null : String(userId);
+  const resultsState: ResultsState | null =
+    resultsKey === null ? null : resultsLoad?.key === resultsKey ? resultsLoad.state : { status: "loading" };
+  useEffect(() => {
+    if (resultsKey === null) return;
+    const controller = new AbortController();
+    teamApi.results(controller.signal).then(
+      (res) => setResultsLoad({ key: resultsKey, state: { status: "ready", results: res.results, matchdays: res.matchdays ?? null } }),
+      () => {
+        if (!controller.signal.aborted) setResultsLoad({ key: resultsKey, state: { status: "error" } });
+      },
+    );
+    return () => controller.abort();
+  }, [resultsKey]);
+
   // Guests: keep the draft in this tab so signing in (a round trip through Google) does not lose it.
   useEffect(() => {
     if (mode === "guest") storeGuestDraft(browserSessionStorage(), draft.working);
@@ -280,6 +301,18 @@ export default function MyTeam() {
   const dirty = isDirty(draft);
   const selected = selectedId === null ? undefined : playersById.get(selectedId);
   const name = (id: number) => shortName(playersById.get(id)?.name ?? null);
+  const results = resultsState?.status === "ready" ? headerFigures(resultsState.results, resultsState.matchdays) : null;
+  const seasonFigure = results ? seasonTotalView(results.season) : null;
+  const matchdayHint =
+    results?.latest
+      ? rowHint(results.latest)
+      : mode === "member" && version !== null
+        ? resultsState?.status === "ready"
+          ? "טרם חושב ניקוד"
+          : resultsState?.status === "error"
+            ? "לא ניתן לטעון את הניקוד"
+            : undefined
+        : "אין קבוצה שמורה";
 
   const guard = () => {
     if (locked) setNotice({ tone: "error", text: lockReason! });
@@ -384,8 +417,10 @@ export default function MyTeam() {
           totalMatchdays={season.total_rounds}
           remainingBudget={validation.remaining}
           squadCost={validation.cost}
-          matchdayPoints={null}
-          totalPoints={null}
+          matchdayPoints={results?.matchdayPoints ?? null}
+          matchdayHint={matchdayHint}
+          totalPoints={seasonFigure?.value ?? null}
+          totalNote={seasonFigure?.note ?? undefined}
           transfers={
             transfers.mode === "transfers"
               ? {

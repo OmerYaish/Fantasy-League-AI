@@ -446,11 +446,11 @@ class PointsApiTest(EntryTestCase):
         self.assertEqual(anonymous.get("/api/players/31/rounds").json()["rounds"][0]["points_reported"], False)
 
     def test_reads_write_nothing_and_writes_are_not_allowed(self):
-        before = self.db.snapshot()
+        before = nonempty(self.db.snapshot())
         self.alice.get(f"/api/players/30/rounds/{R1}")
         self.alice.get("/api/players/30/rounds")
         self.alice.get("/api/me/results")
-        self.assertEqual(self.db.snapshot(), before)
+        self.assertEqual(nonempty(self.db.snapshot()), before)  # the in-memory fake lists a collection once it is read
         for method in ("post", "put", "delete"):
             self.assertEqual(getattr(self.alice, method)(f"/api/players/30/rounds/{R1}").status_code, 405)
             self.assertEqual(getattr(self.alice, method)("/api/me/results").status_code, 405)

@@ -1,3 +1,5 @@
+import type { MatchdayResultsResponse } from "./matchdayResults";
+import type { OfficialRoundDetail, OfficialRoundsResponse } from "./officialPoints";
 import type { SquadWindowDto } from "./transferWindow";
 import type { Fixture, MatchDetail, Player, PlayerDetail, Position, Season, Team } from "./types";
 
@@ -165,6 +167,8 @@ async function teamRequest<T>(path: string, init: RequestInit, fetchImpl: Fetch)
 export const teamApi = {
   window: (signal?: AbortSignal, fetchImpl: Fetch = fetch) => teamRequest<WindowResponse>("/api/transfer-window", { signal }, fetchImpl),
   load: (signal?: AbortSignal, fetchImpl: Fetch = fetch) => teamRequest<TeamResponse>("/api/me/team", { signal }, fetchImpl),
+  /** The signed-in user's own matchday results (never another user's; no id is sent). */
+  results: (signal?: AbortSignal, fetchImpl: Fetch = fetch) => teamRequest<MatchdayResultsResponse>("/api/me/results", { signal }, fetchImpl),
   save: (body: { squad: SquadDto; expected_version: number | null }, fetchImpl: Fetch = fetch) =>
     teamRequest<TeamResponse>("/api/me/team", { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }, fetchImpl),
 };
@@ -179,4 +183,8 @@ export const api = {
   squadPlayers: (signal?: AbortSignal) => getJson<Player[]>("/api/players?include_unavailable=true", signal),
   player: (id: number, signal?: AbortSignal) => getJson<PlayerDetail>(`/api/players/${id}`, signal),
   match: (id: number, signal?: AbortSignal) => getJson<MatchDetail>(`/api/fixtures/${id}`, signal),
+  /** Official Sport5 points per captured matchday, and one matchday's statistics (Step 17E.2). */
+  playerRounds: (id: number, signal?: AbortSignal) => getJson<OfficialRoundsResponse>(`/api/players/${id}/rounds`, signal),
+  playerRound: (id: number, roundId: number, signal?: AbortSignal) =>
+    getJson<OfficialRoundDetail>(`/api/players/${id}/rounds/${roundId}`, signal),
 };

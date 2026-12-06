@@ -17,7 +17,9 @@ export default function TeamHeader({
   remainingBudget,
   squadCost,
   matchdayPoints,
+  matchdayHint,
   totalPoints,
+  totalNote,
   transfers,
 }: {
   matchdayIndex: number | null;
@@ -25,7 +27,9 @@ export default function TeamHeader({
   remainingBudget: number | null;
   squadCost: number;
   matchdayPoints: number | null;
+  matchdayHint?: string; // what the matchday figure refers to (or why it is empty)
   totalPoints: number | null;
+  totalNote?: string; // why the season total is partial, pending or provisional
   transfers: { value: string; hint: string };
 }) {
   return (
@@ -46,6 +50,7 @@ export default function TeamHeader({
             </>
           )}
           סה״כ <span className="num font-bold text-snow">{formatPoints(totalPoints)}</span> נק׳
+          {totalNote && <span className="mt-0.5 block text-xs text-amber sm:ms-2 sm:mt-0 sm:inline">({totalNote})</span>}
         </p>
       </div>
       <dl className="grid grid-cols-3">
@@ -56,7 +61,7 @@ export default function TeamHeader({
           hint={remainingBudget !== null && remainingBudget < 0 ? "חריגה מהתקציב" : `עלות הקבוצה: ${formatPrice(squadCost)}`}
         />
         <Fact label="העברות" value={transfers.value} hint={transfers.hint} />
-        <Fact label="נקודות במחזור" value={formatPoints(matchdayPoints)} hint={matchdayPoints === null ? "אין קבוצה שמורה" : undefined} />
+        <Fact label="נקודות במחזור" value={formatPoints(matchdayPoints)} hint={matchdayHint} />
       </dl>
     </section>
   );
