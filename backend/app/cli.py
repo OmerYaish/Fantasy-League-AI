@@ -557,7 +557,8 @@ def _print_points_report(report) -> None:
         print(f"  {s['write_conflicts']} record(s) changed concurrently and were not written; re-run.")
 
 
-async def run_sync_round_points(round_ids: list[int], dry_run: bool, max_detail: int | None, delay: float, refresh: bool) -> int:
+async def run_sync_round_points(round_ids: list[int], dry_run: bool, max_detail: int | None, delay: float, refresh: bool,
+                                include_match_details: bool = False) -> int:
     from app.repositories.scoring import OfficialPointsStore
     from app.services.matchday_scoring import squad_player_ids, squads_for_round
     from app.services.official_points_sync import RoundNotPlayable, sync_round_points
@@ -585,7 +586,7 @@ async def run_sync_round_points(round_ids: list[int], dry_run: bool, max_detail:
             await store.ensure_indexes()
         report = await sync_round_points(client, store, season.id, round_ids, squad_players=squads, dry_run=dry_run,
                                          now=now_utc, max_detail_requests=(0 if dry_run else 100) if max_detail is None else max_detail,
-                                         detail_delay=delay, refresh=refresh)
+                                         detail_delay=delay, refresh=refresh, include_match_details=include_match_details)
     except RoundNotPlayable as exc:
         print(f"Not run: {exc}.", file=sys.stderr)
         return 1
@@ -799,6 +800,8 @@ def main(argv: list[str] | None = None) -> int:
     rp.add_argument("--max-detail-requests", type=int, default=None, help="cap on Players/GetPlayerData (default: 0 dry run, 100 write)")
     rp.add_argument("--detail-delay", type=float, default=1.0, help="seconds between detail requests")
     rp.add_argument("--refresh", action="store_true", help="re-fetch detail even when a final detail record is stored")
+    rp.add_argument("--include-match-details", action="store_true",
+                    help="also capture per-match statistics and historical participants absent from the current pool")
     sr = commands.add_parser("score-round", help="user matchday results from saved entries and official points")
     sr.add_argument("--round", type=int, required=True)
     sr.add_argument("--dry-run", action="store_true", help="compute and print; write nothing")
@@ -808,7 +811,10 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "rounds-check":
         return asyncio.run(run_rounds_check())
     if args.command == "sync-round-points":
-        return asyncio.run(run_sync_round_points(args.rounds, args.dry_run, args.max_detail_requests, args.detail_delay, args.refresh))
+        if (args.max_detail_requests is not None and args.max_detail_requests < 0) or args.detail_delay < 0:
+            parser.error("detail request cap and delay must be non-negative")
+        return asyncio.run(run_sync_round_points(args.rounds, args.dry_run, args.max_detail_requests, args.detail_delay,
+                                                args.refresh, args.include_match_details))
     if args.command == "score-round":
         return asyncio.run(run_score_round(args.round, args.dry_run))
     if args.command == "freeze-predictions":

@@ -55,6 +55,11 @@ class FantasyApiTest(unittest.TestCase):
         self.assertEqual(stats["official_points"], 7)
         self.assertEqual(stats["rounds"], [{
             "round_id": 2, "round_index": 1, "official_points": 7, "reported_season_points": None,
+            "official_stats": {
+                "MinutesPlayed": {"count": 90, "points": 2}, "OpenLineup": {"count": 1, "points": 0},
+                "SubstituteIn": {"count": 0, "points": 0}, "Goals": {"count": 0, "points": 0},
+                "CleanGames": {"count": 0, "points": 0},
+            },
             "reconstructed_points": 7, "matches_played": 1, "minutes": 90, "reconstruction_status": "ok",
         }])
         self.assertEqual((stats["appearances"], stats["average_points"]), (1, 7.0))

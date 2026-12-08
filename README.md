@@ -771,6 +771,10 @@ python -m app.cli score-round --round 290 --dry-run         # read-only results 
 python -m app.cli score-round --round 290                   # write matchday_results (needs approval)
 ```
 
+For historical coverage, legacy official data handling and the opt-in `--include-match-details`
+dry-run procedure, see the [historical player-data handoff](docs/historical-player-data-review.md).
+Opening player details never fetches Sport5 or writes MongoDB.
+
 ## Documentation Map
 
 - [Architecture and repository layout](#repository-layout), [REST API](#data-endpoints), and

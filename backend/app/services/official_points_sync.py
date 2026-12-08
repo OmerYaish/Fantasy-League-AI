@@ -30,13 +30,14 @@ from app.services.official_points import (
     DETAIL,
     OfficialRecord,
     RoundStatus,
+    checked_quality,
     compare,
     finalize,
     from_bulk,
     from_detail,
     round_status,
 )
-from app.services.stat_catalog import unknown_categories
+from app.services.stat_catalog import statistics_complete, unknown_categories
 
 DEFAULT_MAX_DETAIL_REQUESTS = 100
 DEFAULT_DETAIL_DELAY_SECONDS = 1.0
@@ -66,18 +67,20 @@ class RoundReport:
     changes: Counter
     squad_players: int
     squad_unresolved: list[int]
+    retained: dict[int, dict[str, Any]] = field(default_factory=dict)
 
     def summary(self) -> dict[str, Any]:
-        by = Counter((r.participation, r.evidence) for r in self.records)
-        rows = Counter(r.stats_row for r in self.records)
-        unknown = sorted({k for r in self.records for k in unknown_categories(r.native_stats)})
+        docs = [self.retained.get(r.player_id, r.document()) for r in self.records]
+        by = Counter((d["participation"], d["evidence"]) for d in docs)
+        rows = Counter(d["stats_row"] for d in docs)
+        unknown = sorted({k for d in docs for k in unknown_categories(d.get("native_stats"))})
         return {"round": self.status.as_dict(), "players": len(self.records),
-                "with_points": sum(1 for r in self.records if r.points is not None),
+                "with_points": sum(1 for d in docs if d.get("points") is not None),
                 "participation": {f"{p}/{e}": n for (p, e), n in sorted(by.items())},
-                "completeness": dict(Counter(r.completeness for r in self.records)), "stats_row": dict(rows),
-                "finality": dict(Counter(r.finality for r in self.records)),
+                "completeness": dict(Counter(d["completeness"] for d in docs)), "stats_row": dict(rows),
+                "finality": dict(Counter(d["finality"] for d in docs)),
                 "changes": dict(self.changes), "unknown_stat_categories": unknown,
-                "conflicts": sum(1 for r in self.records if r.conflicts),
+                "conflicts": sum(1 for d in docs if d.get("conflicts")),
                 "squad_players": self.squad_players, "squad_players_unresolved": self.squad_unresolved}
 
 
@@ -124,12 +127,26 @@ class _Fetcher:
         raise AssertionError("unreachable")
 
 
+def _reusable_detail(doc: dict[str, Any] | None, include_match_details: bool) -> bool:
+    if not doc or doc.get("finality") != "final" or doc.get("source") != DETAIL or doc.get("completeness") != "complete":
+        return False
+    if doc.get("participation") == "did_not_play":
+        return True
+    if doc.get("participation") != "played" or not statistics_complete(doc.get("native_stats"), doc.get("position")):
+        return False
+    return not include_match_details or bool(doc.get("games")) and all(
+        statistics_complete(g.get("native_stats"), doc.get("position")) for g in doc["games"])
+
+
 async def sync_round_points(client: Sport5Client, store: OfficialPointsStore, season_id: int, round_ids: list[int], *,
                             squad_players: dict[int, set[int]], dry_run: bool, now: Callable[[], datetime],
                             max_detail_requests: int = DEFAULT_MAX_DETAIL_REQUESTS,
                             detail_delay: float = DEFAULT_DETAIL_DELAY_SECONDS, refresh: bool = False,
+                            include_match_details: bool = False,
                             sleep: Callable[[float], None] = time.sleep) -> SyncReport:
     """squad_players: round id -> player ids in users' squads for that round (fetched with priority)."""
+    if max_detail_requests < 0 or detail_delay < 0:
+        raise ValueError("Detail request cap and delay must be non-negative")
     log = RequestLog()
     fetch = _Fetcher(client, log, sleep)
     league = fetch.call("Leagues/Get", lambda: client.get_league_round(season_id))
@@ -155,22 +172,31 @@ async def sync_round_points(client: Sport5Client, store: OfficialPointsStore, se
     for rid, status in statuses.items():
         records[rid] = {pid: from_bulk(season_id, status, p, positions[pid], bulk_at)
                         for pid, p in raw_players.items() if not status.team_ids or p.team_id in status.team_ids}
-        for pid in squad_players.get(rid, set()) - set(records[rid]):  # a squad player missing from the feed
-            records[rid][pid] = OfficialRecord(season_id, rid, pid, None, None, None, "no_data", "not_in_player_feed",
-                                               "unknown", None, None, "none", bulk_at)
+        historical = {pid for pid, entry in status.sheets.items() if entry in ("started", "substitute_in")} \
+            if include_match_details else set()
+        for pid in (squad_players.get(rid, set()) | historical) - set(records[rid]):
+            if pid in raw_players:
+                records[rid][pid] = from_bulk(season_id, status, raw_players[pid], positions[pid], bulk_at)
+            else:
+                entry = status.sheets.get(pid)
+                records[rid][pid] = OfficialRecord(
+                    season_id, rid, pid, None, None, None, "played" if pid in historical else "no_data",
+                    f"match_sheet_{entry}" if pid in historical else "not_in_player_feed",
+                    "unknown", None, None, "none", bulk_at)
 
     stored = {rid: await store.for_round(season_id, rid) for rid in statuses}
     want: dict[int, int] = {}  # player id -> priority (0: in a squad)
+    needed: dict[int, set[int]] = {}
     for rid, recs in records.items():
         squad = squad_players.get(rid, set())
         for pid, rec in recs.items():
-            if rec.completeness != "complete":
+            if rec.completeness != "complete" or (include_match_details and rec.participation == "played"):
                 want[pid] = min(want.get(pid, 1), 0 if pid in squad else 1)
+                needed.setdefault(pid, set()).add(rid)
     skipped_final = 0
     if not refresh:
         for pid in list(want):
-            if all((s := stored[rid].get(pid)) is not None and s.get("finality") == "final" and s.get("source") == DETAIL
-                   for rid in statuses):
+            if all(_reusable_detail(stored[rid].get(pid), include_match_details) for rid in needed[pid]):
                 del want[pid]
                 skipped_final += 1
     ordered = sorted(want, key=lambda pid: (want[pid], pid))
@@ -184,6 +210,9 @@ async def sync_round_points(client: Sport5Client, store: OfficialPointsStore, se
         except Sport5Error as exc:
             log.failures.append(f"player {pid}: {type(exc).__name__}")
             continue
+        if detail.player.id != pid:
+            log.failures.append(f"player {pid}: mismatched Sport5 player ID {detail.player.id}")
+            continue
         fetched += 1
         at = now()
         for rid in statuses:
@@ -194,19 +223,23 @@ async def sync_round_points(client: Sport5Client, store: OfficialPointsStore, se
     for rid, status in statuses.items():
         changes: Counter = Counter()
         final_records = []
+        retained = {}
         for pid, rec in sorted(records[rid].items()):
             finalize(rec, status)
             change = compare(stored[rid].get(pid), rec)
             changes[change] += 1
             final_records.append(rec)
+            if change == "kept_stronger":
+                retained[pid] = checked_quality(stored[rid][pid])
             if dry_run or change in ("unchanged", "kept_stronger"):
                 continue
             ok = await store.write(rec.document(), stored[rid].get(pid), new_revision=change == "corrected", now=now())
             if not ok:
                 report.write_conflicts += 1
         squad = squad_players.get(rid, set())
-        unresolved = sorted(pid for pid in squad if records[rid][pid].completeness != "complete")
-        report.rounds.append(RoundReport(status, final_records, changes, len(squad), unresolved))
+        unresolved = sorted(pid for pid in squad
+                            if retained.get(pid, records[rid][pid].document())["completeness"] != "complete")
+        report.rounds.append(RoundReport(status, final_records, changes, len(squad), unresolved, retained))
     if not dry_run:
         await store.log_run({**report.summary(), "finished_at": now()})
     return report

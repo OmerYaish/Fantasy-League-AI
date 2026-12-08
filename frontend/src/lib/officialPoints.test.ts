@@ -140,9 +140,9 @@ describe("finalityView and dataNotes", () => {
   it("notes provisional, partial and missing data", () => {
     expect(dataNotes(scorer)).toEqual(["הנקודות עשויות להתעדכן עד לפרסום הסופי של ספורט5."]);
     expect(dataNotes({ ...scorer, finality: "final", completeness: "partial" })).toEqual([
-      "הנתונים חלקיים: ספורט5 טרם מסר את כל הנקודות או הסטטיסטיקה למחזור זה.",
+      "נקלטו נתונים רשמיים חלקיים בלבד למחזור זה; פירוט נוסף עשוי להיות זמין בספורט5.",
     ]);
-    expect(dataNotes({ ...scorer, completeness: "no_data" })).toEqual(["אין לספורט5 נתונים על השחקן במחזור זה."]);
+    expect(dataNotes({ ...scorer, completeness: "no_data" })).toEqual(["לא נקלטו מספיק נתונים רשמיים לקביעת ההשתתפות במחזור זה."]);
     expect(dataNotes(notCaptured)).toEqual([]);
   });
 
@@ -153,6 +153,10 @@ describe("finalityView and dataNotes", () => {
 });
 
 describe("statRows", () => {
+  it("does not hide captured categories whose values are unknown", () => {
+    expect(statRows([stat({ key: "assists", count: null, official_points: 0 })], false))
+      .toMatchObject([{ key: "assists", count: "—", points: "0" }]);
+  });
   it("lists only categories with a value by default, with exact counts and Sport5's points", () => {
     expect(statRows(scorer.stats, false).map((r) => [r.key, r.count, r.points, r.pointsTone])).toEqual([
       ["minutes", "44", "+1", "plus"],

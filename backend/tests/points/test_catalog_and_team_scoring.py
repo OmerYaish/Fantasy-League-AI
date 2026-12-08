@@ -154,6 +154,34 @@ class OfficialRecordTest(unittest.TestCase):
         rec = from_detail(77, self.status(with_sheet=False), empty, "MID", self.before)
         self.assertEqual((rec.participation, rec.stats_row, rec.completeness), ("no_data", "absent", "no_data"))
 
+    def test_incomplete_or_unknown_required_categories_are_not_complete(self):
+        for native in ({}, played(90)):
+            if native:
+                native["Assists"] = {"Count": None, "Points": None}
+            rec = self.bulk((801, 2, native))
+            self.assertEqual(rec.completeness, "partial")
+            self.assertEqual(finalize(rec, self.status()).finality, "provisional")
+        native = played(90)
+        native.pop("Goals")
+        self.assertEqual(self.bulk((801, 2, native)).completeness, "partial")
+
+    def test_old_empty_stats_do_not_block_richer_partial_captures(self):
+        stored = {**finalize(self.bulk((801, 2, played())), self.status()).document(), "native_stats": {}}
+        partial = played()
+        partial.pop("Assists")
+        fresh = self.bulk((801, 2, partial))
+        self.assertEqual(compare(stored, fresh), "corrected")
+        falsely_final = {**fresh.document(), "completeness": "complete", "finality": "final"}
+        self.assertEqual(compare(falsely_final, fresh), "status_only")
+
+    def test_match_details_without_embedded_game_use_verified_fixture_round(self):
+        d = detail(9, 1, "MID", {801: (2, played(90), [(1, True, 2), (999, True, 2)])})
+        for g in d.game_stats:
+            g.game = None
+        rec = from_detail(77, self.status(), d, "MID", self.before)
+        self.assertEqual([g["fixture_id"] for g in rec.games], [1])
+        self.assertEqual(rec.games[0]["native_stats"]["MinutesPlayed"]["Count"], 90)
+
     def test_finality_needs_a_complete_record_captured_after_16_00_the_next_day(self):
         done = [fx(1, 801, self.k, self.end), fx(2, 801, self.k, datetime(2026, 9, 16, 23, 50, tzinfo=IL))]
         status = round_status(801, done)

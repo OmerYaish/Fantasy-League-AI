@@ -198,7 +198,9 @@ def official_detail_documents(details: list[PlayerDetail], season_id: int) -> tu
         for m in d.statistics.matches
     ]
     rounds = [
-        {"season_id": season_id, "player_id": d.player.id, "round_id": r.round_id, "source": OFFICIAL, "points": r.official_points}
+        {"season_id": season_id, "player_id": d.player.id, "round_id": r.round_id, "source": OFFICIAL,
+         "points": r.official_points,
+         "stats": {k: v.model_dump() for k, v in r.official_stats.items()} if r.official_stats is not None else None}
         for d in details
         for r in d.statistics.rounds
     ]

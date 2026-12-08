@@ -59,8 +59,9 @@ export interface OfficialRoundDetail {
   round_complete: boolean | null;
   captured_at: string | null;
   revision: number | null;
+  conflicts?: string[];
   stats: OfficialStat[];
-  games: { fixture_id: number | null; team_id: number | null; has_played: boolean | null; points: number | null }[];
+  games: { fixture_id: number | null; team_id: number | null; has_played: boolean | null; points: number | null; stats: OfficialStat[] }[];
   category_points: { source: string; sum: number | null; equals_total: boolean } | null;
 }
 
@@ -114,8 +115,9 @@ export function finalityView(d: Pick<OfficialRoundDetail, "status" | "finality">
 export function dataNotes(d: OfficialRoundDetail): string[] {
   const notes: string[] = [];
   if (d.status === "not_captured") return notes;
-  if (d.completeness === "partial") notes.push("הנתונים חלקיים: ספורט5 טרם מסר את כל הנקודות או הסטטיסטיקה למחזור זה.");
-  if (d.completeness === "no_data") notes.push("אין לספורט5 נתונים על השחקן במחזור זה.");
+  if (d.completeness === "partial") notes.push("נקלטו נתונים רשמיים חלקיים בלבד למחזור זה; פירוט נוסף עשוי להיות זמין בספורט5.");
+  if (d.completeness === "no_data") notes.push("לא נקלטו מספיק נתונים רשמיים לקביעת ההשתתפות במחזור זה.");
+  if (d.conflicts?.length) notes.push("נמצאה אי־התאמה בין הנתונים הרשמיים. פרטי משחק ששויכו למחזור שגוי אינם מוצגים.");
   if (d.finality === "provisional" && d.completeness !== "no_data") notes.push("הנקודות עשויות להתעדכן עד לפרסום הסופי של ספורט5.");
   if (d.category_points && d.category_points.sum !== null && !d.category_points.equals_total) {
     notes.push("סכום הנקודות לפי קטגוריות שונה מסך הנקודות שמסר ספורט5.");
@@ -150,7 +152,8 @@ export function statRows(stats: OfficialStat[], all: boolean): StatRow[] {
   return stats
     .map((s) => {
       const p = signed(s.official_points);
-      const active = (s.count ?? 0) !== 0 || (s.official_points ?? 0) !== 0;
+      const active = (s.count ?? 0) !== 0 || (s.official_points ?? 0) !== 0
+        || (s.available && (s.count === null || s.official_points === null));
       return {
         key: s.key,
         label: s.label ?? s.native_key,

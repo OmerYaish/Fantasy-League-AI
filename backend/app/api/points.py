@@ -1,7 +1,7 @@
 """Read-only API: official Sport5 matchday points/statistics per player, and the user's own results (17E.2).
 
 Player data is public (like /api/players); results are the signed-in user's own (no user id is accepted).
-Every value comes from official_round_points / matchday_results as stored; nothing is computed or written
+Every value comes from official_round_points, legacy official player rows, or matchday_results; nothing is written
 here (not even indexes). Availability is explicit: a category Sport5 did not send is `available: false`
 with count null, never 0. `points` is null unless Sport5 sent a value (`points_reported`); `participation` is played / did_not_play / no_data (with its Sport5 evidence);
 `completeness` is complete / partial / no_data; `finality` is provisional / final; `status` is
@@ -17,10 +17,11 @@ from fastapi.responses import JSONResponse
 from app.api.auth import NO_STORE, CurrentUser, Now
 from app.api.teams import Repo, current_season, feed_deadline
 from app.core.database import DatabaseNotConfiguredError
-from app.repositories.scoring import MatchdayResultsStore, OfficialPointsStore
+from app.repositories.scoring import MatchdayResultsStore
 from app.repositories.teams import TeamStore
 from app.services.deadlines import DeadlineUnverifiable
 from app.services.matchday_status import matchday_statuses
+from app.services.official_player_history import player_history
 from app.services.squad_window import matchday_schedule
 from app.services.stat_catalog import category_points_sum, display
 
@@ -79,7 +80,9 @@ def player_round_body(season_id: int, player_id: int, round_id: int, doc: dict[s
         "team_id": doc.get("team_id"), "conflicts": doc.get("conflicts") or [],
         "stats": display(native, doc.get("position")) if native is not None else [],
         "games": [{"fixture_id": g.get("fixture_id"), "team_id": g.get("team_id"), "has_played": g.get("has_played"),
-                   "points": g.get("points")} for g in doc.get("games") or []],
+                   "points": g.get("points"),
+                   "stats": display(g["native_stats"], doc.get("position")) if g.get("native_stats") is not None else []}
+                  for g in doc.get("games") or []],
         # Sport5's own per-category points, when it sent them; never derived here.
         "category_points": None if native is None else {
             "source": CATEGORY_POINTS_SOURCE, "sum": category_sum,
@@ -90,7 +93,7 @@ def player_round_body(season_id: int, player_id: int, round_id: int, doc: dict[s
 @router.get("/players/{player_id}/rounds")
 async def player_rounds(player_id: int, request: Request, repo: Repo, season_id: int | None = None) -> JSONResponse:
     season = season_id if season_id is not None else (await current_season(repo)).id
-    docs = await OfficialPointsStore(_db(request)).for_player(season, player_id)
+    docs = await player_history(repo, _db(request), season, player_id)
     return JSONResponse({"season_id": season, "player_id": player_id, "rounds": [_summary(d) for d in docs]})
 
 
@@ -98,7 +101,8 @@ async def player_rounds(player_id: int, request: Request, repo: Repo, season_id:
 async def player_round(player_id: int, round_id: int, request: Request, repo: Repo,
                        season_id: int | None = None) -> JSONResponse:
     season = season_id if season_id is not None else (await current_season(repo)).id
-    doc = await OfficialPointsStore(_db(request)).get(season_id=season, round_id=round_id, player_id=player_id)
+    docs = await player_history(repo, _db(request), season, player_id, round_id)
+    doc = docs[0] if docs else None
     return JSONResponse(player_round_body(season, player_id, round_id, doc))
 
 

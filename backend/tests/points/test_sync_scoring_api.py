@@ -221,6 +221,41 @@ class SyncTest(EntryTestCase):
         self.assertEqual(report.requests.failures, ["player 22: Sport5ResponseError"])  # maintenance page: no retry
         self.assertEqual(self.doc(22)["participation"], "no_data")
 
+    def test_explicit_match_detail_enrichment_includes_past_players_and_is_capped(self):
+        self.games = [game(8010, R1, 1, 2, self.start, composition=sheet([10, 999], [20]))]
+        rows = [raw_player(10, 1, "DEF", (R1, 2, played())), raw_player(20, 2, "MID", (R1, 2, played()))]
+        client = self.fake(rows, {999: detail(999, 1, "MID", {R1: (2, played(), [(8010, True, 2)])})})
+        before = self.db.snapshot()
+        report = self.sync(client, dry_run=True, include_match_details=True, max_detail_requests=1, squads={R1: {999}})
+        self.assertEqual(self.db.snapshot(), before)
+        self.assertEqual((report.detail_planned, report.detail_fetched, report.detail_skipped_cap), (3, 1, 2))
+        self.assertIn(("Players/GetPlayerData", 999), client.calls)
+        historical = next(r for r in report.rounds[0].records if r.player_id == 999)
+        self.assertEqual(historical.games[0]["native_stats"]["MinutesPlayed"]["Count"], 90)
+
+    def test_retained_detail_is_counted_in_dry_run_coverage(self):
+        self.clock.t = datetime(2026, 9, 20, 10, 0, tzinfo=IL)
+        rows = self.bulk_rows(p22=(R2, 1, played(10)))
+        details = {22: detail(22, TEAM[22], "MID", {R1: (5, played(), [(8011, True, 5)])})}
+        self.sync(self.fake(rows, details))
+        report = self.sync(self.fake(rows, details), dry_run=True, max_detail_requests=0)
+        self.assertEqual(report.rounds[0].summary()["completeness"], {"complete": len(SQUAD_POS)})
+        self.assertEqual(report.rounds[0].summary()["with_points"], len(SQUAD_POS))
+
+    def test_negative_detail_cap_is_rejected_before_any_requests(self):
+        client = self.fake(self.bulk_rows())
+        with self.assertRaises(ValueError):
+            self.sync(client, dry_run=True, max_detail_requests=-1)
+        self.assertEqual(client.calls, [])
+
+    def test_mismatched_player_details_never_overwrite_another_players_record(self):
+        client = self.fake(self.bulk_rows(p22=(R2, 1, played(10))),
+                            {22: detail(30, TEAM[30], "FWD", {R1: (50, played(), [(8011, True, 50)])})})
+        report = self.sync(client)
+        self.assertEqual(report.requests.failures, ["player 22: mismatched Sport5 player ID 30"])
+        self.assertEqual(report.detail_fetched, 0)
+        self.assertEqual(self.doc(30)["points"], 2)
+
     def test_one_detail_request_serves_several_rounds(self):
         rows = self.bulk_rows(p22=(R2, 1, played(10)))
         details = {22: detail(22, TEAM[22], "MID", {R1: (5, played(90), [(8011, True, 5)]), R2: (1, played(10), [(8021, True, 1)])})}
@@ -427,6 +462,68 @@ class PointsApiTest(EntryTestCase):
         self.assertTrue(all(not row["available"] for row in body["stats"]) or body["stats"] == [])
         rounds = anonymous.get("/api/players/30/rounds").json()["rounds"]
         self.assertEqual([(r["round_id"], r["completeness"]) for r in rounds], [(R1, "complete"), (R2, "no_data")])
+
+    def test_legacy_official_totals_and_match_categories_are_exposed_without_reconstruction(self):
+        fixture = next(f for f in self.fixtures if f.round_id == R2)
+        self.db["player_round_stats"].docs.extend([
+            {"season_id": SEASON_ID, "player_id": 30, "round_id": R2, "source": "official", "points": 0},
+            {"season_id": SEASON_ID, "player_id": 30, "round_id": R3, "source": "reconstructed", "points": 99},
+            {"season_id": SEASON_ID + 1, "player_id": 30, "round_id": R3, "source": "official", "points": 88},
+        ])
+        self.db["player_match_stats"].docs.append({
+            "season_id": SEASON_ID, "player_id": 30, "round_id": R2, "fixture_id": fixture.id,
+            "source": "official", "points": 0, "has_played": True,
+            "stats": played(70, GoalsAbsorbed=(3, -2), NewCategory=(0, 0)),
+        })
+        before = nonempty(self.db.snapshot())
+        body = self.alice.get(f"/api/players/30/rounds/{R2}").json()
+        self.assertEqual((body["points"], body["points_reported"], body["participation"]), (0, True, "played"))
+        self.assertEqual((body["completeness"], body["finality"], body["captured_at"]), ("partial", None, None))
+        self.assertEqual(body["stats"], [])  # A match breakdown is not invented round statistics.
+        match = body["games"][0]
+        rows = {r["key"]: r for r in match["stats"]}
+        self.assertEqual((match["points"], rows["minutes_played"]["count"]), (0, 70))
+        self.assertEqual(rows["sport5:NewCategory"]["count"], 0)
+        self.assertEqual(self.alice.get(f"/api/players/30/rounds/{R3}").json()["status"], "not_captured")
+        summary = self.alice.get("/api/players/30/rounds").json()["rounds"]
+        self.assertEqual([r["round_id"] for r in summary], [R1, R2])
+        self.assertEqual(nonempty(self.db.snapshot()), before)
+
+    def test_modern_nulls_and_non_participation_override_legacy_totals(self):
+        absent = OfficialRecord(SEASON_ID, R2, 31, 7, "FWD", None, "did_not_play", "not_in_any_match_squad",
+                                "absent", None, None, "Players/GetTeamsAndPlayers", datetime(2026, 10, 2, tzinfo=UTC),
+                                True, "final")
+        run(self.points.write(absent.document(), None, new_revision=False, now=absent.captured_at))
+        self.db["player_round_stats"].docs.append({
+            "season_id": SEASON_ID, "player_id": 31, "round_id": R2, "source": "official", "points": 8})
+        body = self.alice.get(f"/api/players/31/rounds/{R2}").json()
+        self.assertEqual((body["points"], body["points_reported"], body["participation"]), (None, False, "did_not_play"))
+
+    def test_unmapped_legacy_match_is_flagged_and_never_attached_to_the_wrong_round(self):
+        fixture = next(f for f in self.fixtures if f.round_id == R1)
+        self.db["player_match_stats"].docs.append({
+            "season_id": SEASON_ID, "player_id": 30, "round_id": R2, "fixture_id": fixture.id,
+            "source": "official", "points": 25, "has_played": True, "stats": played(),
+        })
+        body = self.alice.get(f"/api/players/30/rounds/{R2}").json()
+        self.assertEqual((body["points"], body["games"]), (None, []))
+        self.assertTrue(body["conflicts"])
+
+    def test_modern_per_match_category_statistics_are_not_discarded(self):
+        self.db["official_round_points"].docs[0]["games"] = [
+            {"fixture_id": 123, "team_id": 7, "has_played": True, "points": 10, "native_stats": self.native}]
+        body = self.alice.get(f"/api/players/30/rounds/{R1}").json()
+        goals = next(s for s in body["games"][0]["stats"] if s["key"] == "goals")
+        self.assertEqual((goals["count"], goals["official_points"]), (2, 9))
+
+    def test_older_empty_stats_are_partial_even_if_the_stored_flag_says_complete(self):
+        self.db["official_round_points"].docs[0]["native_stats"] = {}
+        before = nonempty(self.db.snapshot())
+        body = self.alice.get(f"/api/players/30/rounds/{R1}").json()
+        self.assertEqual((body["completeness"], body["finality"]), ("partial", "provisional"))
+        summary = self.alice.get("/api/players/30/rounds").json()["rounds"][0]
+        self.assertEqual(summary["completeness"], "partial")
+        self.assertEqual(nonempty(self.db.snapshot()), before)
 
     def test_inferred_non_participation_is_never_a_reported_zero(self):
         absent = OfficialRecord(SEASON_ID, R2, 31, 7, "FWD", None, "did_not_play", "not_in_any_match_squad", "absent", None,

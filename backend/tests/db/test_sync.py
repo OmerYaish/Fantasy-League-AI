@@ -55,6 +55,12 @@ class SyncTest(unittest.TestCase):
     def setUp(self):
         self.db = FakeDatabase()
 
+    def test_bulk_round_categories_are_preserved_without_detail_fetches(self):
+        sync_fake(self.db, max_detail_requests=0)
+        row = next(d for d in docs(self.db, "player_round_stats") if d["source"] == "official" and d["player_id"] == 10)
+        self.assertEqual(row["stats"]["MinutesPlayed"]["count"], 90)
+        self.assertEqual(row["stats"]["Goals"]["count"], 0)
+
     def test_first_sync_writes_every_collection(self):
         summary = sync_fake(self.db)
         counts = {name: len(docs(self.db, name)) for name in

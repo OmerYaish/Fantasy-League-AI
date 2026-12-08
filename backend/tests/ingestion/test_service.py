@@ -154,6 +154,16 @@ class PlayerDetailTest(unittest.TestCase):
         )
         self.assertEqual(stats.matches[1].official_stats["MinutesPlayed"].count, 90)
 
+    def test_round_categories_survive_normalization_and_legacy_storage(self):
+        from app.services.reconstruction import official_detail_documents
+
+        player = self.svc.player(10)
+        self.assertEqual(player.statistics.rounds[0].official_stats["Goals"].count, 1)
+        _, rows = official_detail_documents([player], SEASON_ID)
+        previous = next(r for r in rows if r["round_id"] == PREVIOUS_ROUND)
+        self.assertEqual(previous["stats"]["Goals"]["count"], 1)
+        self.assertEqual(previous["stats"]["MinutesPlayed"]["count"], 90)
+
     def test_upcoming_fixtures_and_opponents(self):
         upcoming = self.svc.player(10).upcoming_fixtures
         self.assertEqual([(u.fixture.id, u.opponent_team_id, u.is_home) for u in upcoming], [(3, TEAM_C, False), (7, TEAM_C, True)])

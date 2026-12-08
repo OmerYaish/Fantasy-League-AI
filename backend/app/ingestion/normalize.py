@@ -147,7 +147,8 @@ def fixture(raw: RawGame) -> Fixture:
 
 def _round_points(raw: RawRoundStats) -> PlayerRoundPoints:
     return PlayerRoundPoints(
-        round_id=raw.round_id, official_points=raw.points, reported_season_points=raw.season_points
+        round_id=raw.round_id, official_points=raw.points, official_stats=stats(raw.stats_data),
+        reported_season_points=raw.season_points
     )
 
 

@@ -91,6 +91,13 @@ def participation_from_stats(native: dict[str, Any] | None) -> Participation:
     return "no_data"  # a participation field is missing or not a number
 
 
+def statistics_complete(native: dict[str, Any] | None, position: str | None) -> bool:
+    return bool(native) and all(
+        all(value is not None for value in component(native.get(d.native)))
+        for d in CATALOG if d.positions is None or position is None or position in d.positions
+    )
+
+
 def category_points_sum(native: dict[str, Any] | None) -> int | None:
     """Sum of Sport5's own per-category points; None when any category's points are unknown."""
     if not native:

@@ -233,6 +233,8 @@ def _official_round_documents(data: SeasonData) -> list[dict]:
         (p.id, p.last_round.round_id): {
             "season_id": season_id, "player_id": p.id, "round_id": p.last_round.round_id,
             "source": OFFICIAL, "points": p.last_round.official_points,
+            "stats": {k: v.model_dump() for k, v in p.last_round.official_stats.items()}
+            if p.last_round.official_stats is not None else None,
         }
         for p in data.players
         if p.last_round

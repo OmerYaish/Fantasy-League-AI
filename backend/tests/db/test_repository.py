@@ -154,6 +154,17 @@ class RepositoryTest(unittest.TestCase):
         with self.assertRaises(DuplicateKeyError):
             run(self.db.player_round_stats.insert_one({**row, "source": OFFICIAL}))
 
+    def test_round_category_data_is_loaded_only_from_the_official_source(self):
+        self.db.player_round_stats.docs.extend([
+            {"season_id": 12, "player_id": 10, "round_id": 2, "source": OFFICIAL, "points": 0,
+             "stats": {"Goals": {"count": 0, "points": 0}, "NewCategory": {"count": None, "points": None}}},
+            {"season_id": 12, "player_id": 10, "round_id": 2, "source": "reconstructed", "points": 99,
+             "matches_played": 1, "minutes": 90, "status": "ok", "stats": {"Goals": {"count": 5, "points": 99}}},
+        ])
+        [row] = run(self.repo.player_rounds(12, 10))
+        self.assertEqual(row.official_stats["Goals"].count, 0)
+        self.assertIsNone(row.official_stats["NewCategory"].points)
+
     def test_set_on_insert_keeps_first_value(self):
         key = ("season_id", "round_id", "player_id")
         doc = {"season_id": 12, "round_id": 3, "player_id": 10, "price": 7.0}

@@ -79,13 +79,53 @@ function RoundPicker({ options, selected, onSelect }: { options: RoundOption[]; 
   );
 }
 
-function Detail({ detail }: { detail: OfficialRoundDetail }) {
+function Statistics({ stats }: { stats: OfficialRoundDetail["stats"] }) {
   const [all, setAll] = useState(false);
+  const rows = statRows(stats, all);
+  const hiddenCount = stats.length - statRows(stats, false).length;
+  if (stats.length === 0) return <p className="text-sm text-ink-300">פירוט הסטטיסטיקה הרשמי טרם נקלט.</p>;
+  return (
+    <div>
+      <table className="w-full text-sm">
+        <caption className="sr-only">סטטיסטיקה ונקודות ספורט5 לפי קטגוריה</caption>
+        <thead>
+          <tr className="border-b border-ink-700 text-xs text-ink-300">
+            <th scope="col" className="py-1.5 text-start font-semibold">קטגוריה</th>
+            <th scope="col" className="w-16 py-1.5 text-center font-semibold">כמות</th>
+            <th scope="col" className="w-16 py-1.5 text-end font-semibold">נקודות</th>
+          </tr>
+        </thead>
+        <tbody className="divide-y divide-ink-800">
+          {rows.length === 0 ? (
+            <tr><td colSpan={3} className="py-2 text-ink-300">ללא אירועי ניקוד בנתונים שנקלטו</td></tr>
+          ) : rows.map((r) => (
+            <tr key={r.key} className={r.available ? "" : "text-ink-400"}>
+              <th scope="row" className="py-1.5 text-start font-medium">
+                {r.label}
+                {!r.available && <span className="ms-2 text-xs font-normal">לא נמסר</span>}
+              </th>
+              <td className="num py-1.5 text-center font-semibold">
+                {r.count}
+                {r.unit === "minutes" && r.count !== "—" && <span className="ms-1 text-xs font-normal text-ink-300">דק׳</span>}
+              </td>
+              <td className={`num py-1.5 text-end font-extrabold ${POINTS_TONE[r.pointsTone]}`}>{r.points}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+      {hiddenCount > 0 && (
+        <button type="button" onClick={() => setAll((v) => !v)} aria-expanded={all} className="mt-2 min-h-11 text-sm font-bold text-spark underline-offset-2 hover:underline">
+          {all ? "הצג רק קטגוריות עם ערך" : `הצג את כל הקטגוריות (עוד ${hiddenCount})`}
+        </button>
+      )}
+    </div>
+  );
+}
+
+function Detail({ detail }: { detail: OfficialRoundDetail }) {
   const points = pointsView(detail);
   const who = participationView(detail);
   const notes = dataNotes(detail);
-  const rows = statRows(detail.stats, all);
-  const hiddenCount = detail.stats.length - statRows(detail.stats, false).length;
   const captured = utcMs(detail.captured_at);
 
   if (detail.status === "not_captured") {
@@ -118,48 +158,15 @@ function Detail({ detail }: { detail: OfficialRoundDetail }) {
         </p>
       ))}
 
-      {detail.stats.length === 0 ? (
-        <p className="text-sm text-ink-300">ספורט5 לא מסר סטטיסטיקה לשחקן במחזור זה.</p>
-      ) : (
-        <div>
-          <table className="w-full text-sm">
-            <caption className="sr-only">סטטיסטיקה ונקודות ספורט5 לפי קטגוריה</caption>
-            <thead>
-              <tr className="border-b border-ink-700 text-xs text-ink-300">
-                <th scope="col" className="py-1.5 text-start font-semibold">קטגוריה</th>
-                <th scope="col" className="w-16 py-1.5 text-center font-semibold">כמות</th>
-                <th scope="col" className="w-16 py-1.5 text-end font-semibold">נקודות</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-ink-800">
-              {rows.length === 0 ? (
-                <tr>
-                  <td colSpan={3} className="py-2 text-ink-300">ללא אירועי ניקוד במחזור זה</td>
-                </tr>
-              ) : (
-                rows.map((r) => (
-                  <tr key={r.key} className={r.available ? "" : "text-ink-400"}>
-                    <th scope="row" className="py-1.5 text-start font-medium">
-                      {r.label}
-                      {!r.available && <span className="ms-2 text-xs font-normal">לא נמסר</span>}
-                    </th>
-                    <td className="num py-1.5 text-center font-semibold">
-                      {r.count}
-                      {r.unit === "minutes" && r.count !== "—" && <span className="ms-1 text-xs font-normal text-ink-300">דק׳</span>}
-                    </td>
-                    <td className={`num py-1.5 text-end font-extrabold ${POINTS_TONE[r.pointsTone]}`}>{r.points}</td>
-                  </tr>
-                ))
-              )}
-            </tbody>
-          </table>
-          {hiddenCount > 0 && (
-            <button type="button" onClick={() => setAll((v) => !v)} aria-expanded={all} className="mt-2 min-h-11 text-sm font-bold text-spark underline-offset-2 hover:underline">
-              {all ? "הצג רק קטגוריות עם ערך" : `הצג את כל הקטגוריות (עוד ${hiddenCount})`}
-            </button>
-          )}
-        </div>
-      )}
+      <Statistics stats={detail.stats} />
+      {detail.games.map((game) => (
+        <details key={game.fixture_id} className="rounded border border-ink-700 p-3">
+          <summary className="cursor-pointer text-sm font-semibold">
+            משחק {game.fixture_id} · {game.points === null ? "לא נקלטו נקודות רשמיות" : `${game.points} נק׳ רשמיות`}
+          </summary>
+          <div className="mt-2"><Statistics stats={game.stats} /></div>
+        </details>
+      ))}
 
       <p className="text-xs text-ink-400">
         מקור: ספורט5{captured !== null && <> · נקלט {formatDateTime(captured)}</>}

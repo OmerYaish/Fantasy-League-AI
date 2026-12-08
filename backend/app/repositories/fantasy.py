@@ -24,6 +24,7 @@ from app.models.fantasy import (
     PositionName,
     Round,
     Season,
+    StatComponent,
     Team,
 )
 from app.services.player_eligibility import Eligibility, load_eligibility
@@ -282,6 +283,8 @@ class FantasyRepository:
             row = rounds.setdefault(d["round_id"], PlayerRoundPoints(round_id=d["round_id"], official_points=None))
             if d["source"] == OFFICIAL:
                 row.official_points = d["points"]
+                row.official_stats = {k: StatComponent.model_validate(v) for k, v in d["stats"].items()} \
+                    if d.get("stats") is not None else None
             elif d["source"] == RECONSTRUCTED:
                 row.reconstructed_points = d["points"]
                 row.matches_played = d["matches_played"]

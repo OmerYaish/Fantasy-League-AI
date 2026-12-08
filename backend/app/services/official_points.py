@@ -36,7 +36,7 @@ from typing import Any, Literal
 from app.core.canonical import canonical_sha256
 from app.models.fantasy import Fixture
 from app.services.deadlines import sport5_zone
-from app.services.stat_catalog import Participation, participation_from_stats
+from app.services.stat_catalog import Participation, participation_from_stats, statistics_complete
 
 BULK = "Players/GetTeamsAndPlayers"
 DETAIL = "Players/GetPlayerData"
@@ -47,6 +47,15 @@ Completeness = Literal["complete", "partial", "no_data"]
 StatsRow = Literal["present", "absent", "unknown"]
 SheetEntry = Literal["started", "substitute_in", "bench_unused"]
 _RANK = {"no_data": 0, "partial": 1, "complete": 2}
+
+
+def checked_quality(doc: dict[str, Any]) -> dict[str, Any]:
+    """Older records could mark empty/partial statsData complete. Never upgrade a capture's finality."""
+    if doc.get("participation") == "played" and (
+        doc.get("points") is None or not statistics_complete(doc.get("native_stats"), doc.get("position"))
+    ):
+        return {**doc, "completeness": "partial", "finality": "provisional"}
+    return doc
 
 
 @dataclass(frozen=True)
@@ -164,7 +173,7 @@ class OfficialRecord:
     def completeness(self) -> Completeness:
         if self.participation == "no_data":
             return "no_data"
-        if self.participation == "played" and (self.points is None or self.native_stats is None):
+        if self.participation == "played" and (self.points is None or not statistics_complete(self.native_stats, self.position)):
             return "partial"
         return "complete"
 
@@ -209,7 +218,9 @@ def from_detail(season_id: int, status: RoundStatus, detail: Any, position: str 
     rid = status.round_id
     player = detail.player
     row = next((r for r in detail.rounds_stats or [] if r.round_id == rid), None)
-    games = [g for g in detail.game_stats or [] if g.game is not None and g.game.round_id == rid]
+    games = [g for g in detail.game_stats or []
+             if (g.game is not None and g.game.round_id == rid)
+             or (g.game is None and g.game_id in status.fixture_ids)]
     native = _native(row.stats_data) if row is not None else None
     game_rows = sorted(({"fixture_id": g.game_id, "team_id": g.player_team_id, "has_played": g.has_played,
                          "points": g.points, "native_stats": _native(g.stats_data)} for g in games),
@@ -242,10 +253,12 @@ def compare(stored: dict[str, Any] | None, record: OfficialRecord) -> Change:
     replaces what is stored."""
     if stored is None:
         return "new"
-    if _RANK[record.completeness] < _RANK.get(stored.get("completeness", "no_data"), 0):
+    if _RANK[record.completeness] < _RANK.get(checked_quality(stored).get("completeness", "no_data"), 0):
         return "kept_stronger"
     if stored.get("content_hash") != record.content_hash():
         return "corrected"
-    if (stored.get("finality"), stored.get("round_complete")) != (record.finality, record.round_complete):
+    if (stored.get("finality"), stored.get("round_complete"), stored.get("completeness")) != (
+        record.finality, record.round_complete, record.completeness
+    ):
         return "status_only"
     return "unchanged"

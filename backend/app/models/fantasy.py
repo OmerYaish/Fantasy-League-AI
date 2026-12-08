@@ -100,6 +100,7 @@ class PlayerRoundPoints(BaseModel):
     round_id: int  # Sport5 round id (relationships)
     round_index: int | None = None  # 1-based round number within the season (display)
     official_points: int | None
+    official_stats: dict[str, StatComponent] | None = None
     # Sport5 `seasonPoints`; observed to be inconsistent with the per-round sums, so kept raw only
     reported_season_points: int | None = None
     # From app.scoring; reconstructed_points is None when any match in the round is unresolved.
