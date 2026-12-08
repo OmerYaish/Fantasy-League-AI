@@ -5,7 +5,7 @@ import { useEffect, useState } from "react";
 import { api } from "@/lib/api";
 import { formatPrice, POSITION_LABEL } from "@/lib/format";
 import { DEFAULT_RULES, rulesFromSeason, type SquadRules } from "@/lib/lineup";
-import { chipsFromSeason, rangeLabel, validFormations } from "@/lib/rulesPage";
+import { rangeLabel, validFormations } from "@/lib/rulesPage";
 import {
   cleanSheetPoints,
   formatSigned,
@@ -13,12 +13,11 @@ import {
   goalsConcededPoints,
   minutesPoints,
   SCORING,
-  UNVERIFIED_CARD_COMBOS,
 } from "@/lib/scoringRules";
-import { REOPEN_LOCAL_TIME, SPORT5_REOPEN_LOCAL_TIME } from "@/lib/transferWindow";
+import { REOPEN_LOCAL_TIME } from "@/lib/transferWindow";
 import { POSITIONS, type Season } from "@/lib/types";
 
-import { Calc, Example, Rule, RuleSection, STATUS_LEGEND, StatusBadge } from "./RuleBlocks";
+import { Calc, Example, Rule, RuleSection } from "./RuleBlocks";
 import ScoringTable from "./ScoringTable";
 
 const SECTIONS = [
@@ -27,8 +26,6 @@ const SECTIONS = [
   { id: "captain", letter: "ג", title: "קפטן וסגן קפטן" },
   { id: "subs", letter: "ד", title: "מחליפים" },
   { id: "transfers", letter: "ה", title: "העברות ונעילה" },
-  { id: "chips", letter: "ו", title: "צ׳יפים" },
-  { id: "leagues", letter: "ז", title: "ליגות ודירוג" },
 ] as const;
 
 type SeasonState = { status: "loading" } | { status: "ready"; season: Season } | { status: "error" };
@@ -61,7 +58,6 @@ export default function Rules() {
 
   const rules: SquadRules = state.status === "ready" ? rulesFromSeason(state.season) : DEFAULT_RULES;
   const season = state.status === "ready" ? state.season : null;
-  const chips = chipsFromSeason(season?.rules.bonus_types);
   const reserves = season?.rules.reserves ?? null;
 
   // Worked examples, computed with the same formulas as the scoring engine.
@@ -74,17 +70,8 @@ export default function Rules() {
       <header className="space-y-4">
         <h1 className="page-title">חוקי המשחק</h1>
         <p className="max-w-2xl text-body leading-relaxed text-ink-200">
-          כל מה שצריך לדעת כדי לבנות סגל, לצבור נקודות ולנהל העברות. הערכים מבוססים על נתוני העונה מספורט 5 ועל מנוע הניקוד של
-          האפליקציה, וכל כלל מסומן לפי מידת הוודאות שלו.
+          כל מה שצריך לדעת כדי לבנות סגל, לצבור נקודות ולנהל את הקבוצה בכל מחזור בליגת האלופות.
         </p>
-        <ul className="flex flex-wrap gap-x-6 gap-y-2 text-sm" aria-label="מקרא סימונים">
-          {STATUS_LEGEND.map((l) => (
-            <li key={l.status} className="flex items-center gap-2.5 text-sm text-ink-200">
-              <StatusBadge status={l.status} />
-              {l.text}
-            </li>
-          ))}
-        </ul>
       </header>
 
       <div className="lg:grid lg:grid-cols-[13rem_minmax(0,1fr)] lg:items-start lg:gap-12">
@@ -97,7 +84,7 @@ export default function Rules() {
                 onClick={() => openSection(s.id)}
                 className="flex min-h-9 items-center text-sm font-semibold text-ink-300 transition-colors hover:text-snow lg:min-h-10 lg:border-s-2 lg:border-transparent lg:ps-4 lg:hover:border-ink-400"
               >
-                                {s.title}
+                {s.title}
               </a>
             </li>
           ))}
@@ -107,8 +94,8 @@ export default function Rules() {
 
       {/* A. Squad */}
       <RuleSection id="squad" letter="א" title="בניית סגל" summary="15 שחקנים, תקציב ומגבלת שחקנים לקבוצה">
-        <Rule status="verified" title={`${rules.starters + (reserves ?? 4)} שחקנים: ${rules.starters} בהרכב הפותח ו־${reserves ?? 4} מחליפים`}>
-          <p>מגבלות העמדות בהרכב הפותח לקוחות מנתוני העונה. בספסל יש בדיוק מחליף אחד לכל עמדה.</p>
+        <Rule title={`${rules.starters + (reserves ?? 4)} שחקנים: ${rules.starters} בהרכב הפותח ו־${reserves ?? 4} מחליפים`}>
+          <p>בכל סגל יש הרכב פותח וספסל עם מחליף אחד לכל עמדה. כל השחקנים, כולל המחליפים, נכללים בתקציב.</p>
           <div className="overflow-hidden rounded-md border border-ink-700">
             <table className="w-full text-sm">
               <caption className="sr-only">מספר שחקנים לפי עמדה</caption>
@@ -141,20 +128,20 @@ export default function Rules() {
           </p>
         </Rule>
         <div className="grid gap-3 sm:grid-cols-2">
-          <Rule status="verified" title="תקציב">
+          <Rule title="תקציב">
             <p>
               <SeasonValue state={state} render={(s) => <span className="num text-xl font-extrabold text-snow">{formatPrice(s.rules.starting_budget)}</span>} /> לכל
               הסגל (15 השחקנים יחד). מחירי השחקנים נקבעים בספורט 5.
             </p>
           </Rule>
-          <Rule status="verified" title="מגבלת שחקנים מאותה קבוצה">
+          <Rule title="מגבלת שחקנים מאותה קבוצה">
             <p>
               עד <SeasonValue state={state} render={(s) => <span className="num text-xl font-extrabold text-snow">{s.rules.max_players_per_team ?? "—"}</span>} />{" "}
               שחקנים מאותו מועדון, בהרכב ובספסל יחד.
             </p>
           </Rule>
         </div>
-        <Rule status="approved" title="שחקן אחד — מקום אחד">
+        <Rule title="שחקן אחד — מקום אחד">
           <p>אי אפשר לבחור את אותו שחקן פעמיים. המערך נקבע לפי השחקנים בהרכב ואינו נבחר בנפרד.</p>
         </Rule>
       </RuleSection>
@@ -162,12 +149,9 @@ export default function Rules() {
       {/* B. Scoring */}
       <RuleSection id="scoring" letter="ב" title="ניקוד" summary="נקודות לפי אירועי המשחק ועמדת השחקן">
         <p>
-          כל שחקן צובר נקודות לפי אירועי המשחקים שבהם השתתף. הערכים זהים לאלה של מנוע הניקוד, שנבדק מול הניקוד הרשמי של ספורט 5. ערך
-          שמופיע פעם אחת חל על כל העמדות.
+          כל שחקן צובר נקודות לפי ביצועיו במשחק. הטבלה מציגה את ערכי אירועי הניקוד; ערך שמופיע פעם אחת חל על כל העמדות.
+          הניקוד הרשמי שנקלט מספורט 5 הוא הקובע, גם אם יש הבדל בינו לבין פירוט החישוב.
         </p>
-        <div className="flex items-center gap-2 text-xs text-ink-300">
-          <StatusBadge status="verified" /> טבלת הניקוד
-        </div>
         <ScoringTable />
         <div className="grid gap-3 lg:grid-cols-3">
           <Example title="חלוץ עם צמד">
@@ -204,46 +188,57 @@ export default function Rules() {
             />
           </Example>
         </div>
-        <Rule status="verified" title="הבהרות">
+        <Rule title="הבהרות">
           <ul className="list-disc space-y-1 ps-5">
             <li>קשרים וחלוצים אינם מקבלים נקודות על שער נקי ואינם מאבדים נקודות על ספיגות.</li>
             <li>שער נקי וספיגות נספרים רק לפי הדקות שבהן השחקן היה על המגרש.</li>
-            <li>שחקן שלא עלה למגרש אינו מקבל נקודות כלל.</li>
+            <li>שחקן שלא עלה למגרש אינו נספר בהרכב ומוחלף לפי כללי הספסל.</li>
             <li>בעיטות בדו־קרב פנדלים אינן מזכות או מפחיתות נקודות.</li>
           </ul>
         </Rule>
-        <Rule status="confirm" title="שני כרטיסים צהובים, או צהוב ואדום">
+        <Rule title="כרטיסים וניקוד רשמי">
           <p>
-            לפי עמוד החוקים של ספורט 5, שני צהובים שווים <bdi>{formatSigned(UNVERIFIED_CARD_COMBOS.twoYellows)}</bdi> וצהוב ואדום שווים{" "}
-            <bdi>{formatSigned(UNVERIFIED_CARD_COMBOS.yellowAndRed)}</bdi>. אופן הרישום של מקרים
-            אלה בנתוני ספורט 5 טרם נצפה, ולכן החישוב במקרים אלה טרם אומת.
+            גם במקרה של שני כרטיסים צהובים או שילוב של צהוב ואדום, הניקוד האישי הוא הניקוד הרשמי שנקלט מספורט 5.
+            אין להסיק את הניקוד הכולל מחיבור הכרטיסים בטבלה בלבד.
+          </p>
+        </Rule>
+        <Rule title="עדכון נקודות ונתונים חסרים">
+          <p>
+            הנקודות עשויות להתעדכן בעקבות תיקונים בספורט 5. אם חסרים נתונים רשמיים הנדרשים לחישוב ניקוד הקבוצה,
+            לא מוצג סכום משוער. נקודות חסרות או השתתפות לא ידועה אינן נחשבות לאפס.
           </p>
         </Rule>
       </RuleSection>
 
       {/* C. Captain */}
-      <RuleSection id="captain" letter="ג" title="קפטן וסגן קפטן" summary="בחירה, הגבלות ומה שעדיין טעון אישור">
-        <Rule status="approved" title="בחירת קפטן וסגן קפטן">
+      <RuleSection id="captain" letter="ג" title="קפטן וסגן קפטן" summary="ניקוד כפול לקפטן וחלופה אוטומטית לסגן">
+        <Rule title="בחירת קפטן וסגן קפטן">
           <ul className="list-disc space-y-1 ps-5">
             <li>חובה לבחור קפטן וסגן קפטן לפני שמירת הקבוצה.</li>
             <li>שניהם חייבים להיות שחקנים מההרכב הפותח, ושני שחקנים שונים.</li>
             <li>שחקן שהוסר מהקבוצה או הועבר לספסל מאבד את תפקיד הקפטן או הסגן, ויש לבחור מחליף לתפקיד.</li>
           </ul>
         </Rule>
-        <Rule status="confirm" title="מכפיל הנקודות של הקפטן">
-          <p>מכפיל הנקודות של הקפטן אינו מוגדר בנתוני העונה או במנוע הניקוד, ולכן אינו מוצג כאן.</p>
+        <Rule title="ניקוד כפול לקפטן">
+          <p>
+            הקפטן מקבל פי 2 מהניקוד הרשמי שלו במחזור, כולל נקודות שליליות. קפטן ששיחק וסיים עם אפס נקודות נשאר הקפטן;
+            המכפיל אינו עובר לסגן במקרה זה.
+          </p>
         </Rule>
-        <Rule status="confirm" title="מתי סגן הקפטן נכנס לתפקיד">
-          <p>התנאים שבהם סגן הקפטן מקבל את תפקיד הקפטן (למשל, כשהקפטן לא שיחק) טרם הוגדרו.</p>
+        <Rule title="מתי סגן הקפטן נכנס לתפקיד">
+          <p>
+            אם הקפטן לא שיחק כלל במחזור וסגן הקפטן שיחק, הסגן מקבל את הניקוד הכפול במקומו. אם גם הסגן לא שיחק,
+            אף שחקן אינו מקבל ניקוד כפול. מחליף שעולה מהספסל אינו יורש את תפקיד הקפטן או את המכפיל.
+          </p>
         </Rule>
       </RuleSection>
 
       {/* D. Substitutes */}
       <RuleSection id="subs" letter="ד" title="מחליפים" summary="חילוף רק באותה עמדה, ורק אם המחליף שיחק">
-        <Rule status="approved" title="כל מחליף מחליף רק שחקן פותח מאותה עמדה שלא שיחק">
+        <Rule title="חילוף אוטומטי באותה עמדה">
           <p>
-            אם שחקן מההרכב הפותח לא עלה למגרש, המחליף מאותה עמדה נכנס במקומו — בתנאי שהמחליף עצמו שיחק. אין סדר עדיפויות בין המחליפים:
-            לכל עמדה יש מחליף אחד בלבד.
+            אם שחקן מההרכב הפותח לא עלה למגרש, המחליף מאותה עמדה נכנס במקומו — בתנאי שהמחליף עצמו שיחק.
+            אם כמה שחקנים מאותה עמדה לא שיחקו, מוחלף רק הראשון מביניהם לפי סדרם בהרכב השמור; לכל עמדה יש מחליף אחד בלבד.
           </p>
         </Rule>
         <div className="grid gap-3 sm:grid-cols-3">
@@ -264,24 +259,34 @@ export default function Rules() {
             החלוץ המחליף לא שיחק, אף שחקן לא היה נכנס במקום החלוץ, גם אם הקשר המחליף שיחק.
           </p>
         </Example>
-        <Rule status="planned" title="חישוב ניקוד הקבוצה">
-          <p>חישוב הניקוד הקבוצתי למחזור, כולל ביצוע החילופים האוטומטיים, טרם מומש באפליקציה.</p>
+        <Rule title="אילו נקודות נכללות בניקוד הקבוצה">
+          <p>
+            ניקוד הקבוצה הוא סכום הנקודות הרשמיות של שחקני ההרכב ששיחקו ושל המחליפים שנכנסו במקומם, בתוספת מכפיל הקפטן.
+            שחקני ספסל שלא נכנסו אינם מוסיפים נקודות, גם אם צברו יותר משחקני ההרכב.
+          </p>
+        </Rule>
+        <Rule title="ללא צ׳יפים">
+          <p>
+            המשחק אינו כולל צ׳יפים או בונוסים מיוחדים כגון קפטן משולש, ניקוד לכל הספסל או מענק העברות.
+            בונוס ריבוי שערים ומכפיל הקפטן הרגיל חלים כמתואר בחוקים.
+          </p>
         </Rule>
       </RuleSection>
 
       {/* E. Transfers */}
       <RuleSection id="transfers" letter="ה" title="העברות ונעילה" summary="ספירת העברות מול הסגל הנעול של המחזור הקודם">
-        <Rule status="approved" title="הוספה והסרה של שחקנים">
+        <Rule title="הוספה והסרה של שחקנים">
           <p>
             אפשר להסיר כל שחקן ולהוסיף אחר, גם מעמדה אחרת (למשל, להחליף מגן בקשר), כל עוד ההרכב עומד במגבלות העמדות, בתקציב ובמגבלת
             המועדון.
           </p>
         </Rule>
-        <Rule status="approved" title="איך נספרות העברות">
+        <Rule title="איך נספרות העברות">
           <ul className="list-disc space-y-1 ps-5">
             <li>מספר ההעברות הוא מספר השחקנים בסגל שלא היו בסגל הנעול של המחזור הקודם — לא מספר הלחיצות.</li>
             <li>החזרת שחקן מהסגל הקודם מבטלת את ההעברה, גם אם נשמרו טיוטות בינתיים.</li>
             <li>העברת שחקנים בין ההרכב הפותח לספסל אינה נחשבת העברה.</li>
+            <li>שינוי הקפטן או סגן הקפטן אינו נחשב העברה.</li>
             <li>בבניית הסגל הראשונה אין ספירת העברות.</li>
           </ul>
         </Rule>
@@ -292,92 +297,40 @@ export default function Rules() {
           </ol>
         </Example>
         <div className="grid gap-3 sm:grid-cols-2">
-          <Rule status="verified" title="העברות חינם בכל מחזור">
+          <Rule title="מכסת ההעברות במחזור">
             <p>
               <SeasonValue state={state} render={(s) => <span className="num text-xl font-extrabold text-snow">{s.rules.substitutions_per_round ?? "—"}</span>} />{" "}
-              העברות בכל מחזור, לפי נתוני העונה של ספורט 5. לפני תחילת הליגה (בניית הסגל הראשונה) אין הגבלה.
+              העברות בין מחזורים רגילים. בבניית הקבוצה הראשונה אפשר לשנות את הסגל ללא הגבלת העברות עד לנעילה הראשונה שלה,
+              ורק כאשר חלון ההעברות פתוח.
             </p>
           </Rule>
-          <Rule status="verified" title="נעילת הסגל">
+          <Rule title="נעילת הסגל">
             <p>
-              לפי ספורט 5, ההעברות נסגרות <span className="font-bold text-snow">חצי שעה</span> לפני שריקת הפתיחה המתוכננת של המשחק הראשון
-              במחזור (שעון ישראל). השרת בודק שמועד הסגירה שספורט 5 מפרסם תואם את מועדי המשחקים; אם אינו תואם, עריכת הקבוצה נחסמת.
+              חלון ההעברות נסגר <span className="font-bold text-snow">חצי שעה</span> לפני שריקת הפתיחה המתוכננת של המשחק הראשון
+              במחזור (שעון ישראל). בזמן הנעילה לא ניתן לערוך את הקבוצה, כולל ההרכב, הספסל ותפקידי הקפטן והסגן.
             </p>
           </Rule>
         </div>
-        <Rule status="confirm" title="העברות ללא הגבלה במעבר בין שלבים">
+        <Rule title="מכסה שלא נוצלה והעברות נוספות">
           <p>
-            לפי ספורט 5, בסיום כל שלב בטורניר מתאפשרות העברות ללא הגבלה. נתוני ספורט 5 אינם מסמנים היכן מסתיים כל שלב (כל מחזורי העונה
-            משויכים לאותו שלב), ולכן האפשרות תופעל רק אחרי שגבולות השלבים יאומתו מול ספורט 5. עד אז חלה בכל חלון המכסה הרגילה למחזור.
+            אי אפשר לשמור סגל עם יותר העברות מהמכסה המותרת. העברות שלא נוצלו אינן נצברות למחזור הבא,
+            ואין אפשרות לקבל העברות נוספות תמורת הורדת נקודות.
           </p>
         </Rule>
-        <Rule status="confirm" title="העברות מעבר למכסה">
-          <p>
-            כרגע לא ניתן לשמור סגל עם יותר העברות מהמותר. האם יתאפשרו העברות נוספות תמורת הורדת נקודות — ובכמה — טרם הוחלט.
-          </p>
-        </Rule>
-        <Rule status="approved" title="פתיחה מחדש של חלון ההעברות (החריגה היחידה מספורט 5)">
+        <Rule title="פתיחה מחדש של חלון ההעברות">
           <p>
             החלון נפתח מחדש ב־<span className="font-bold text-snow">{REOPEN_LOCAL_TIME}</span> (שעון ישראל) ביום שאחרי שהמשחק האחרון של
             המחזור הסתיים בפועל, ורק אחרי שכל משחקי המחזור הסתיימו סופית. משחק שנדחה או שתוצאתו לא אושרה משאיר את הסגל נעול, והפתיחה
-            לעולם אינה עוקפת את הנעילה של המחזור הבא. הנעילה והפתיחה נאכפות בשרת.
-          </p>
-          <p className="mt-2 text-ink-300">
-            זו ההחלטה היחידה שחורגת מכללי ספורט 5, שבהם החלון נפתח ב־{SPORT5_REOPEN_LOCAL_TIME}. כל שאר כללי ההעברות, החילופים והנעילה
-            נלקחים מספורט 5.
+            לעולם אינה עוקפת את הנעילה של המחזור הבא.
           </p>
         </Rule>
-      </RuleSection>
-
-      {/* F. Chips */}
-      <RuleSection id="chips" letter="ו" title="צ׳יפים" summary="הצ׳יפים שבנתוני העונה — ההגדרות טעונות אישור">
-        <p>נתוני העונה של ספורט 5 כוללים את הצ׳יפים הבאים. הנתונים כוללים את שמם בלבד, ולכן השפעתם, זמינותם ועיתוי ההפעלה טעונים אישור.</p>
-        {state.status === "ready" ? (
-          chips.length ? (
-            <ul className="grid gap-2 sm:grid-cols-2">
-              {chips.map((c) => (
-                <li key={c.code} className="flex items-start justify-between gap-2 rounded-md border border-ink-700 p-3">
-                  <span>
-                    <span className="block font-bold text-snow">{c.hebrew ?? c.name}</span>
-                    <span className="block text-xs text-ink-300">
-                      <bdi>{c.name}</bdi>
-                    </span>
-                    <span className="mt-1 block text-xs text-ink-300">השפעה: טעונה אישור</span>
-                  </span>
-                  <StatusBadge status="confirm" />
-                </li>
-              ))}
-            </ul>
-          ) : (
-            <p className="text-ink-300">נתוני העונה אינם כוללים צ׳יפים.</p>
-          )
-        ) : state.status === "loading" ? (
-          <div className="skeleton h-20" />
-        ) : (
-          <p className="text-ink-300">רשימת הצ׳יפים אינה זמינה כרגע.</p>
-        )}
-        <p className="text-xs text-ink-400">השמות בעברית הם תרגום של שמות הצ׳יפים בלבד, ואינם מתארים את השפעתם.</p>
-      </RuleSection>
-
-      {/* G. Leagues */}
-      <RuleSection id="leagues" letter="ז" title="ליגות ודירוג" summary="השתתפות בליגות, טבלה כללית וטבלת מחזור">
-        <Rule status="planned" title="השתתפות בליגות">
+        <Rule title="שמירה והשתתפות במחזור">
           <p>
-            ניתן יהיה ליצור ליגה פרטית או ציבורית ולהצטרף לליגה באמצעות קוד הזמנה. ממשק הליגות קיים, אך שמירת ליגות, חשבונות משתמש
-            והצטרפות בפועל טרם מומשו.
+            שינויים נכנסים לתוקף רק לאחר שמירת הקבוצה בחשבון, לפני הנעילה. אם לא נשמר שינוי למחזור הבא, ממשיכים עם הסגל השמור האחרון.
+            אין ניקוד על מחזורים שקדמו לשמירת הקבוצה הראשונה.
           </p>
-        </Rule>
-        <div className="grid gap-3 sm:grid-cols-2">
-          <Rule status="planned" title="טבלה כללית">
-            <p>דירוג הקבוצות בליגה לפי סך הנקודות מתחילת העונה.</p>
-          </Rule>
-          <Rule status="planned" title="טבלת מחזור">
-            <p>דירוג הקבוצות לפי הנקודות שצברו במחזור שנבחר.</p>
-          </Rule>
-        </div>
-        <Rule status="confirm" title="שוויון בנקודות, פרסים וכללי תחרות">
           <p>
-            שובר שוויון טרם נקבע; בממשק, קבוצות עם אותו מספר נקודות מוצגות באותו מקום. פרסים וכללי תחרות נוספים לא הוגדרו.
+            אם לא ניתן לאמת את מועדי המשחקים או הנעילה, עריכת הקבוצה נחסמת זמנית כדי לשמור על מועד סגירה אחיד.
           </p>
         </Rule>
       </RuleSection>

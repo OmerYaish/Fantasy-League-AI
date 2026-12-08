@@ -2,27 +2,6 @@
 
 import Icon from "@/components/ui/Icon";
 
-export type RuleStatus = "verified" | "approved" | "confirm" | "planned";
-
-const STATUS: Record<RuleStatus, { label: string; className: string }> = {
-  verified: { label: "מאומת", className: "text-pass" },
-  approved: { label: "החלטה מאושרת", className: "text-spark" },
-  confirm: { label: "טעון אישור", className: "text-amber" },
-  planned: { label: "מתוכנן", className: "text-ink-300" },
-};
-
-/** Rule status, stamped onto the rule. */
-export function StatusBadge({ status }: { status: RuleStatus }) {
-  return <span className={`stamp shrink-0 ${STATUS[status].className}`}>{STATUS[status].label}</span>;
-}
-
-export const STATUS_LEGEND: { status: RuleStatus; text: string }[] = [
-  { status: "verified", text: "נבדק מול נתוני העונה או מנוע הניקוד" },
-  { status: "approved", text: "כלל מוצר שאושר ומיושם באפליקציה" },
-  { status: "confirm", text: "טרם הוגדר או לא אומת — דורש החלטה" },
-  { status: "planned", text: "יכולת עתידית שטרם מומשה" },
-];
-
 /** A collapsible rules chapter with an anchor for the section navigation. `letter` is kept for callers but not shown. */
 export function RuleSection({
   id,
@@ -52,14 +31,11 @@ export function RuleSection({
   );
 }
 
-/** One rule statement with its status. */
-export function Rule({ status, title, children }: { status: RuleStatus; title: string; children?: React.ReactNode }) {
+/** One player-facing rule statement. */
+export function Rule({ title, children }: { title: string; children?: React.ReactNode }) {
   return (
     <div className="border-b border-ink-700 pb-3 last:border-b-0 last:pb-0">
-      <div className="flex items-start justify-between gap-3">
-        <h3 className="font-bold text-snow">{title}</h3>
-        <StatusBadge status={status} />
-      </div>
+      <h3 className="font-bold text-snow">{title}</h3>
       {children && <div className="mt-1.5 max-w-[68ch] space-y-1.5 text-ink-200">{children}</div>}
     </div>
   );
