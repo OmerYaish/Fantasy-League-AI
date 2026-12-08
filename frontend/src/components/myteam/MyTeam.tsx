@@ -437,7 +437,7 @@ export default function MyTeam() {
                       ? `מול הקבוצה שננעלה במחזור ${serverTransfers.baseline.round_index}`
                       : "מול הקבוצה שננעלה במחזור הקודם",
                 }
-              : { value: "יצירה", hint: "בניית קבוצה ראשונית: ללא הגבלת העברות עד הנעילה הראשונה" }
+              : { value: "יצירה", hint: "בניית קבוצה — העברות ללא הגבלה" }
           }
         />
         <TransferCountdown state={windowView} now={now} />

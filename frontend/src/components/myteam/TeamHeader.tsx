@@ -1,11 +1,11 @@
 import { formatPoints, formatPrice } from "@/lib/format";
 
-function Fact({ label, value, hint, tone = "default" }: { label: string; value: string; hint?: string; tone?: "default" | "bad" }) {
+function Fact({ label, value, hint, tone = "default", wrapHint = false }: { label: string; value: string; hint?: string; tone?: "default" | "bad"; wrapHint?: boolean }) {
   return (
     <div className="min-w-0 border-s border-ink-700 ps-3 first:border-s-0 first:ps-0 sm:ps-5">
       <dt className="truncate text-xs font-semibold text-ink-300">{label}</dt>
       <dd className={`num mt-0.5 text-2xl font-extrabold leading-tight sm:text-3xl ${tone === "bad" ? "text-foul" : "text-snow"}`}>{value}</dd>
-      {hint && <p className="mt-0.5 hidden truncate text-xs text-ink-400 sm:block">{hint}</p>}
+      {hint && <p className={`mt-0.5 text-xs text-ink-400 ${wrapHint ? "whitespace-normal break-words" : "hidden truncate sm:block"}`}>{hint}</p>}
     </div>
   );
 }
@@ -60,7 +60,7 @@ export default function TeamHeader({
           tone={remainingBudget !== null && remainingBudget < 0 ? "bad" : "default"}
           hint={remainingBudget !== null && remainingBudget < 0 ? "חריגה מהתקציב" : `עלות הקבוצה: ${formatPrice(squadCost)}`}
         />
-        <Fact label="העברות" value={transfers.value} hint={transfers.hint} />
+        <Fact label="העברות" value={transfers.value} hint={transfers.hint} wrapHint />
         <Fact label="נקודות במחזור" value={formatPoints(matchdayPoints)} hint={matchdayHint} />
       </dl>
     </section>
