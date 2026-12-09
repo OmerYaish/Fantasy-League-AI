@@ -1,5 +1,6 @@
 import type { MatchdayResultsResponse } from "./matchdayResults";
 import type { OfficialRoundDetail, OfficialRoundsResponse } from "./officialPoints";
+import type { RoundPointsResponse } from "./pitchPoints";
 import type { SquadWindowDto } from "./transferWindow";
 import type { Fixture, MatchDetail, Player, PlayerDetail, Position, Season, Team } from "./types";
 
@@ -187,4 +188,7 @@ export const api = {
   playerRounds: (id: number, signal?: AbortSignal) => getJson<OfficialRoundsResponse>(`/api/players/${id}/rounds`, signal),
   playerRound: (id: number, roundId: number, signal?: AbortSignal) =>
     getJson<OfficialRoundDetail>(`/api/players/${id}/rounds/${roundId}`, signal),
+  /** One matchday's official points for a squad's players, in one request (the My Team pitch). */
+  roundPoints: (roundId: number, playerIds: readonly number[], signal?: AbortSignal) =>
+    getJson<RoundPointsResponse>(`/api/rounds/${roundId}/points?player_ids=${playerIds.join(",")}`, signal),
 };

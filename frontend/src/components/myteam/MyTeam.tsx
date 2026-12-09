@@ -12,6 +12,7 @@ import { loginPageHref } from "@/lib/auth";
 import { edit, initialDraft, isDirty, saveBlockers, transferSummary, type DraftState } from "@/lib/draft";
 import { shortName } from "@/lib/format";
 import { headerFigures, rowHint, seasonTotalView, type MatchdayResultDto, type MatchdayStatusDto } from "@/lib/matchdayResults";
+import { pitchPoints, pitchRoundId, pitchSwitchAtMs, roundsToLoad } from "@/lib/pitchPoints";
 import { rulesFromSeason, type SlotTarget } from "@/lib/lineup";
 import { addPlayer, isSelectable, moveToBench, moveToStarters, removePlayer, setCaptain, squadPlayerIds, swapWithStarter, validateSquad, type EditResult } from "@/lib/squad";
 import { lockReason as windowLockReason, nextRefreshMs, windowState, type SquadWindowDto } from "@/lib/transferWindow";
@@ -36,6 +37,7 @@ import Pitch from "./Pitch";
 import SquadActions, { type SquadAction } from "./SquadActions";
 import TeamHeader from "./TeamHeader";
 import TransferCountdown, { useNow } from "./TransferCountdown";
+import { useRoundPoints } from "./useRoundPoints";
 
 interface Data {
   season: Season;
@@ -49,9 +51,9 @@ type Notice = { tone: "error" | "success"; text: string } | null;
 /** Result of loading the signed-in user's saved team, for one user and attempt (`key`); loading until set. */
 type TeamLoad = { key: string; status: "ready" } | { key: string; status: "error"; message: string } | null;
 
-const FIXTURE_REFRESH_MS = 10 * 60_000; // picks up rescheduled kickoffs for the countdown
+const FIXTURE_REFRESH_MS = 10 * 60_000; // picks up rescheduled kickoffs and newly captured or corrected points
 
-/** Latest matchday with at least one finished match: the matchday whose points cards show. */
+/** Latest matchday with at least one finished match: the cards' matchday only when the server's window is unknown. */
 function pointsMatchday(season: Season, fixtures: Fixture[]): number | null {
   const finished = new Set(fixtures.filter((f) => f.is_finished).map((f) => f.round_id));
   if (finished.has(season.current_round_id)) return season.current_round_id;
@@ -86,7 +88,9 @@ export default function MyTeam() {
   const [notice, setNotice] = useState<Notice>(null);
   const [selectedId, setSelectedId] = useState<number | null>(null);
   const [addTarget, setAddTarget] = useState<SlotTarget | null>(null);
-  const now = useNow();
+  // Also ticks exactly at the open window's closing time, so the cards switch matchday at the lock itself.
+  const now = useNow(30_000, pitchSwitchAtMs(windowDto));
+  const [pointsRefresh, setPointsRefresh] = useState(0);
   const mode: SaveMode | null = auth.status === "loading" ? null : auth.status === "authenticated" ? "member" : "guest";
   const userId = auth.status === "authenticated" ? auth.user.id : null;
 
@@ -118,6 +122,7 @@ export default function MyTeam() {
   useEffect(() => {
     if (state.status !== "ready") return;
     const id = window.setInterval(() => {
+      setPointsRefresh((n) => n + 1); // same cadence: picks up points captured after each evening's matches
       api.fixtures().then(
         (fixtures) => setState((s) => (s.status === "ready" ? { status: "ready", data: { ...s.data, fixtures } } : s)),
         () => undefined, // keep the last schedule if a refresh fails
@@ -231,11 +236,12 @@ export default function MyTeam() {
     return allowance === null ? base : { ...base, transfersPerMatchday: allowance };
   }, [data, allowance, stageTransition]);
   const teamName = useCallback((id: number | null) => (id === null ? "—" : clubs.get(id)?.name ?? "—"), [clubs]);
-  const shownRound = data ? pointsMatchday(data.season, data.fixtures) : null;
-  const pointsFor = useCallback(
-    (p: Player) => (p.last_round && p.last_round.round_id === shownRound ? p.last_round.official_points : null),
-    [shownRound],
-  );
+  // The cards' matchday follows the server's window (lib/pitchPoints.ts): the last locked matchday until the
+  // next lock, then the newly locked one at that instant. Points come from one request per matchday.
+  const shownRound = data && now !== null ? pitchRoundId(windowDto, now, pointsMatchday(data.season, data.fixtures)) : null;
+  const roundPoints = useRoundPoints(roundsToLoad(windowDto, shownRound), squadPlayerIds(draft.working), pointsRefresh);
+  const shownPoints = roundPoints(shownRound);
+  const pointsFor = useCallback((p: Player) => pitchPoints(shownPoints, p.id), [shownPoints]);
   // Until the clock and the server's window are known, editing stays disabled (fail closed).
   const windowView = windowDto === undefined || now === null ? ({ kind: "loading" } as const) : windowState(windowDto, now);
   const lockReason = windowLockReason(windowView);

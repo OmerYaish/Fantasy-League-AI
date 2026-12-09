@@ -6,8 +6,14 @@ import Icon from "@/components/ui/Icon";
 import { formatDateTime, formatDurationHe } from "@/lib/time";
 import { lockLeadMinutes, REOPEN_LOCAL_TIME, type MatchdaySchedule, type TransferWindowState } from "@/lib/transferWindow";
 
-/** Current time, refreshed every 30 s. null until mounted, so server and client render the same markup. */
-export function useNow(intervalMs = 30_000): number | null {
+const MAX_TIMEOUT_MS = 2_147_483_647;
+
+/**
+ * Current time, refreshed every 30 s and also exactly at `boundaryMs` (e.g. the server's lock time), so
+ * what depends on that boundary changes at the instant itself, not up to 30 s later. null until mounted,
+ * so server and client render the same markup.
+ */
+export function useNow(intervalMs = 30_000, boundaryMs: number | null = null): number | null {
   const [now, setNow] = useState<number | null>(null);
   useEffect(() => {
     const tick = () => setNow(Date.now());
@@ -15,6 +21,14 @@ export function useNow(intervalMs = 30_000): number | null {
     const id = window.setInterval(tick, intervalMs);
     return () => window.clearInterval(id);
   }, [intervalMs]);
+  useEffect(() => {
+    if (boundaryMs === null) return;
+    const delay = boundaryMs - Date.now();
+    if (delay <= 0 || delay > MAX_TIMEOUT_MS) return;
+    // Never report a time before the boundary, even if the timer fires a moment early.
+    const id = window.setTimeout(() => setNow(Math.max(Date.now(), boundaryMs)), delay);
+    return () => window.clearTimeout(id);
+  }, [boundaryMs]);
   return now;
 }
 

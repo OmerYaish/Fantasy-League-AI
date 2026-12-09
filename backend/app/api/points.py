@@ -11,17 +11,18 @@ from __future__ import annotations
 
 from typing import Any
 
-from fastapi import APIRouter, Request
+from fastapi import APIRouter, Query, Request
 from fastapi.responses import JSONResponse
 
 from app.api.auth import NO_STORE, CurrentUser, Now
 from app.api.teams import Repo, current_season, feed_deadline
 from app.core.database import DatabaseNotConfiguredError
-from app.repositories.scoring import MatchdayResultsStore
+from app.repositories.scoring import MatchdayResultsStore, OfficialPointsStore
 from app.repositories.teams import TeamStore
 from app.services.deadlines import DeadlineUnverifiable
 from app.services.matchday_status import matchday_statuses
 from app.services.official_player_history import player_history
+from app.services.official_points import checked_quality
 from app.services.squad_window import matchday_schedule
 from app.services.stat_catalog import category_points_sum, display
 
@@ -104,6 +105,33 @@ async def player_round(player_id: int, round_id: int, request: Request, repo: Re
     docs = await player_history(repo, _db(request), season, player_id, round_id)
     doc = docs[0] if docs else None
     return JSONResponse(player_round_body(season, player_id, round_id, doc))
+
+
+MAX_ROUND_POINT_PLAYERS = 30  # a squad is 15; room for a draft being edited
+
+
+def _player_ids(raw: str) -> list[int] | None:
+    try:
+        ids = sorted({int(part) for part in raw.split(",") if part.strip()})
+    except ValueError:
+        return None
+    return ids if 0 < len(ids) <= MAX_ROUND_POINT_PLAYERS and all(i > 0 for i in ids) else None
+
+
+@router.get("/rounds/{round_id}/points")
+async def round_points(round_id: int, request: Request, repo: Repo, player_ids: str = Query(...),
+                       season_id: int | None = None) -> JSONResponse:
+    """One matchday's official records for a few players in one read (the My Team pitch), from the same
+    official_round_points records that team scoring uses. A player with no captured record is simply absent:
+    nothing is filled in, and a reported 0 stays distinguishable from no report (`points_reported`)."""
+    ids = _player_ids(player_ids)
+    if ids is None:
+        return JSONResponse({"detail": f"player_ids: 1-{MAX_ROUND_POINT_PLAYERS} positive integers, comma separated"},
+                            status_code=422)
+    season = season_id if season_id is not None else (await current_season(repo)).id
+    docs = await OfficialPointsStore(_db(request)).for_round(season, round_id, ids)
+    players = [{"player_id": pid, **_summary(checked_quality(docs[pid]))} for pid in ids if pid in docs]
+    return JSONResponse({"season_id": season, "round_id": round_id, "players": players}, headers=NO_STORE)
 
 
 def result_body(doc: dict[str, Any]) -> dict[str, Any]:

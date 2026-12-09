@@ -154,8 +154,10 @@ describe("My Team page", () => {
     expect(myTeam).not.toMatch(/ניקוד מחזורים|MatchdayResults/);
   });
 
-  it("still shows each card's points from the player's own latest official round, unchanged", () => {
-    expect(myTeam).toContain("(p: Player) => (p.last_round && p.last_round.round_id === shownRound ? p.last_round.official_points : null)");
+  it("shows each card's points for the window's matchday only, never a player's own latest round", () => {
+    expect(myTeam).toContain("(p: Player) => pitchPoints(shownPoints, p.id)");
+    expect(myTeam).toContain("pitchRoundId(windowDto, now,");
+    expect(myTeam).not.toMatch(/last_round/);
   });
 
   it("feeds the header only with stored results, never invented figures", () => {
