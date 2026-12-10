@@ -7,15 +7,20 @@ Populations:
   (the primary, like-for-like comparison);
 - own: the same, but requiring only the model's own prediction (secondary).
 The candidate pool is the freeze's eligible population: the players selectable before the deadline, as frozen.
-Availability flags are not exclusions. Nothing is written; the freeze and the database are not modified.
+Baseline policy: availability flags are not exclusions. The optional experimental policy `availability_gate_v1`
+(`app.prediction.availability_gate`) bars Sport5-flagged unavailable players from the starting XI only, using the
+frozen pre-deadline snapshot; `compare_policies` runs both side by side on identical inputs.
+Nothing is written; the freeze and the database are not modified.
 """
 from __future__ import annotations
 
 import math
+from collections import Counter
 from datetime import datetime
 
+from app.prediction.availability_gate import BASELINE, POLICIES, POLICY as GATE_POLICY, barred_ids, starter_exclusions
 from app.prediction.squad_optimizer import (
-    POSITIONS, Candidate, Outcome, SquadInfeasible, SquadRules, check_squad, expected_substitute_contribution,
+    POLICY_VERSION, POSITIONS, Candidate, Outcome, SquadInfeasible, SquadRules, check_squad, expected_substitute_contribution,
     formation_scan, hindsight_optimum, legal_formations, optimize_squad, resolve_round_rules, rules_for_round, score_squad,
 )
 
@@ -72,14 +77,19 @@ def _lines(squad, pool, preds, outcomes, names, clubs) -> list[dict]:
                      "predicted": None if preds is None else preds[pid]["expected_points"],
                      "played": None if o is None else o.played, "actual_points": None if o is None else o.points,
                      "injured_status_code": pool[pid].get("injured_status_code"),
-                     "expelled_status_code": pool[pid].get("expelled_status_code")})
+                     "expelled_status_code": pool[pid].get("expelled_status_code"),
+                     "missing_status_code": pool[pid].get("missing_status_code")})
     return rows
 
 
-def _model_squad(name, ids, pool, preds, outcomes, rules, names, clubs, hindsight) -> dict:
+def _policy_name(policy: str) -> str:
+    return POLICY_VERSION if policy == BASELINE else f"{POLICY_VERSION}+{policy}"
+
+
+def _model_squad(name, ids, pool, preds, outcomes, rules, names, clubs, hindsight, policy=BASELINE, barred=frozenset()) -> dict:
     cands = _candidates(pool, preds, ids)
     try:
-        squad = optimize_squad(cands, rules)
+        squad = optimize_squad(cands, rules, not_starters=barred, policy=_policy_name(policy))
     except SquadInfeasible as exc:
         return {"model": name, "status": "infeasible", "reason": str(exc), "candidates": len(cands)}
     score = score_squad(squad, outcomes)
@@ -103,10 +113,11 @@ def _model_squad(name, ids, pool, preds, outcomes, rules, names, clubs, hindsigh
     }
 
 
-def formation_validation(cands: list[Candidate], pool, preds, outcomes, rules, names, clubs) -> dict:
+def formation_validation(cands: list[Candidate], pool, preds, outcomes, rules, names, clubs,
+                         policy=BASELINE, barred=frozenset()) -> dict:
     """Seven fixed-formation optima next to the free optimum, selected from predictions only. Actual points are
     attached afterwards as an ex-post diagnostic and never influence any selection."""
-    scan = formation_scan(cands, rules)
+    scan = formation_scan(cands, rules, not_starters=barred, policy=_policy_name(policy))
     rows = []
     for name, v in scan["formations"].items():
         sq = v["squad"]
@@ -134,10 +145,14 @@ def _hindsight(ids, pool, outcomes, rules, names, clubs) -> dict:
 
 
 def compare_squads(payload: dict, targets: dict[int, dict], rules: SquadRules,
-                   names: dict[int, str] | None = None, clubs: dict[int, str] | None = None) -> dict:
-    """Pure: optimize and score one squad per model on the common and own populations (payload is not modified)."""
+                   names: dict[int, str] | None = None, clubs: dict[int, str] | None = None, policy: str = BASELINE) -> dict:
+    """Pure: optimize and score one squad per model on the common and own populations (payload is not modified).
+    `policy` is the baseline or `availability_gate_v1` (same candidates, rules and scoring; see the module doc)."""
+    if policy not in POLICIES:
+        raise ValueError(f"unknown selection policy {policy!r}")
     names, clubs = names or {}, clubs or {}
     pool, dropped = frozen_pool(payload)
+    gate = starter_exclusions(payload, pool) if policy == GATE_POLICY else None
     preds = {name: valid_predictions(block) for name, block in sorted(payload["models"].items())}
     outcomes = outcomes_from_targets({pid: t for pid, t in targets.items() if pid in pool})
     common_ids = set(pool).intersection(*(set(p) for p in preds.values())) if preds else set()
@@ -154,10 +169,12 @@ def compare_squads(payload: dict, targets: dict[int, dict], rules: SquadRules,
         models = {}
         for name, pm in preds.items():
             ids = common_ids if scope == "common" else set(pool) & set(pm)
-            models[name] = _model_squad(name, ids, pool, pm, outcomes, rules, names, clubs, hindsight_for(ids))
+            barred = barred_ids(gate, ids)
+            models[name] = _model_squad(name, ids, pool, pm, outcomes, rules, names, clubs, hindsight_for(ids), policy, barred)
+            models[name]["barred_from_starting_xi"] = len(barred)
             if models[name]["status"] == "ok":
                 models[name]["formation_validation"] = formation_validation(
-                    _candidates(pool, pm, ids), pool, pm, outcomes, rules, names, clubs)
+                    _candidates(pool, pm, ids), pool, pm, outcomes, rules, names, clubs, policy, barred)
             models[name]["coverage"] = {"candidates": len(ids), "pool": len(pool),
                                         "by_position": {p: sum(POSITION_CODES[pool[i]["position_code"]] == p for i in ids) for p in POSITIONS}}
         ok = [m for m in models.values() if m["status"] == "ok"]
@@ -177,6 +194,12 @@ def compare_squads(payload: dict, targets: dict[int, dict], rules: SquadRules,
         }
     return {
         "season_id": payload["season_id"], "round_id": payload["round_id"], "round_index": payload.get("round_index"),
+        "selection_policy": _policy_name(policy),
+        "availability_gate": None if gate is None else {
+            **{k: v for k, v in gate.items() if k != "barred"},
+            "barred": [{"player_id": pid, "name": names.get(pid), "reasons": why,
+                        "position": POSITION_CODES[pool[pid]["position_code"]], "in_common_population": pid in common_ids}
+                       for pid, why in sorted(gate["barred"].items())]},
         "rules": rules.as_dict(), "objective": "ordinary predicted points of the starting XI; no captain multiplier, no chips",
         "bench_policy": "with the XI optimum held, maximize the substitutes' predicted points (same for every model); "
                         "expected substitute contribution is only a diagnostic for models with appearance probabilities",
@@ -201,6 +224,55 @@ def _hindsight_formations(ids, pool, outcomes, rules) -> dict:
             "by_formation": {k: v["predicted_starting_xi"] for k, v in scan["formations"].items()}}
 
 
+def policy_difference(baseline: dict, experimental: dict, scope: str = "common") -> dict:
+    """Per model: what the experimental policy changed relative to the baseline on identical inputs. Pure."""
+    gate = experimental.get("availability_gate") or {}
+    barred = {b["player_id"]: b["reasons"] for b in gate.get("barred", [])}
+    out = {}
+    for name, b in baseline["populations"][scope]["models"].items():
+        e = experimental["populations"][scope]["models"][name]
+        if b["status"] != "ok" or e["status"] != "ok":
+            out[name] = {"baseline_status": b["status"], "experimental_status": e["status"],
+                         "experimental_reason": e.get("reason")}
+            continue
+        bx, ex = _xi(b), _xi(e)
+        line = {p["player_id"]: p for p in b["players"] + e["players"]}
+        avoided = sorted(pid for pid in bx - ex if pid in barred)
+        out[name] = {
+            "baseline": {"formation": b["squad"]["formation"], "predicted_starting_xi": b["predicted_starting_xi"],
+                         "actual_starting_xi": b["actual_starting_xi"], "substitutions": b["substitutions"],
+                         "actual_bonus_free_squad_points": b["actual_bonus_free_squad_points"], "cost": b["squad"]["cost"]},
+            "experimental": {"formation": e["squad"]["formation"], "predicted_starting_xi": e["predicted_starting_xi"],
+                             "actual_starting_xi": e["actual_starting_xi"], "substitutions": e["substitutions"],
+                             "actual_bonus_free_squad_points": e["actual_bonus_free_squad_points"], "cost": e["squad"]["cost"]},
+            "starters_out": [_brief(line[pid], barred.get(pid)) for pid in sorted(bx - ex)],
+            "starters_in": [_brief(line[pid], None) for pid in sorted(ex - bx)],
+            "squad_changed": _ids(b) != _ids(e),
+            "barred_starters_avoided": len(avoided),
+            "avoided_reasons": dict(Counter(r for pid in avoided for r in barred[pid])),
+            "barred_players_on_experimental_bench": sorted(pid for pid in _ids(e) - ex if pid in barred),
+            "delta_predicted_starting_xi": e["predicted_starting_xi"] - b["predicted_starting_xi"],
+            "delta_actual_bonus_free_squad_points": (None if None in (e["actual_bonus_free_squad_points"], b["actual_bonus_free_squad_points"])
+                                                     else e["actual_bonus_free_squad_points"] - b["actual_bonus_free_squad_points"]),
+        }
+    return out
+
+
+def _brief(p: dict, reasons) -> dict:
+    return {"player_id": p["player_id"], "name": p["name"], "position": p["position"], "predicted": p["predicted"],
+            "played": p["played"], "actual_points": p["actual_points"], "gate_reasons": reasons}
+
+
+def compare_policies(payload: dict, targets: dict[int, dict], rules: SquadRules,
+                     names: dict[int, str] | None = None, clubs: dict[int, str] | None = None) -> dict:
+    """Baseline and `availability_gate_v1` side by side on identical frozen inputs. Pure."""
+    base = compare_squads(payload, targets, rules, names, clubs, BASELINE)
+    gated = compare_squads(payload, targets, rules, names, clubs, GATE_POLICY)
+    return {"baseline": base, "experimental": gated,
+            "difference": {scope: policy_difference(base, gated, scope) for scope in ("common", "own")},
+            "note": "retrospective development diagnostic on matchdays that motivated the policy; not validation"}
+
+
 def _ids(m: dict) -> set[int]:
     return {p["player_id"] for p in m["players"]}
 
@@ -209,9 +281,10 @@ def _xi(m: dict) -> set[int]:
     return {p["player_id"] for p in m["players"] if p["role"] == "starter"}
 
 
-async def evaluate_freeze_squads(repo, document: dict, now: datetime, stage=None, budget=None) -> dict:
+async def evaluate_freeze_squads(repo, document: dict, now: datetime, stage=None, budget=None, policy: str = BASELINE) -> dict:
     """Read-only: rules from the verified stage (or an explicit stage/budget, see `resolve_round_rules`), verified
-    results built in memory, then `compare_squads`."""
+    results built in memory, then `compare_squads` (baseline) or `compare_policies` (baseline next to the
+    experimental policy)."""
     from app.prediction.freeze import frozen_round_targets
 
     payload = document["payload"]
@@ -222,9 +295,18 @@ async def evaluate_freeze_squads(repo, document: dict, now: datetime, stage=None
     pool, _ = frozen_pool(payload)
     players = await repo.players_by_id(payload["season_id"], sorted(pool))
     teams = await repo.teams(payload["season_id"])
-    report = compare_squads(payload, targets, rules, {pid: p.name for pid, p in players.items()}, {t.id: t.name for t in teams})
+    names, club_names = {pid: p.name for pid, p in players.items()}, {t.id: t.name for t in teams}
+    if policy == BASELINE:
+        report = compare_squads(payload, targets, rules, names, club_names)
+    elif policy in POLICIES:
+        report = compare_policies(payload, targets, rules, names, club_names)
+    else:
+        raise ValueError(f"unknown selection policy {policy!r}")
     report["freeze_payload_sha256"] = document.get("payload_sha256")
+    for part in ("baseline", "experimental"):
+        if part in report:
+            report[part]["freeze_payload_sha256"] = document.get("payload_sha256")
     return report
 
 
-__all__ = ["compare_squads", "evaluate_freeze_squads", "frozen_pool", "valid_predictions", "outcomes_from_targets", "check_squad"]
+__all__ = ["compare_squads", "compare_policies", "policy_difference", "evaluate_freeze_squads", "frozen_pool", "valid_predictions", "outcomes_from_targets", "check_squad"]

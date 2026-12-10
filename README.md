@@ -216,12 +216,19 @@ cannot be verified blocks the protected operation.
 python -m app.cli freeze-predictions --season-id 12 --round-index 5 --out ..\freezes
 python -m app.cli evaluate-freeze ..\freezes\<freeze file> --expected-sha <payload_sha256>
 python -m app.cli evaluate-squads ..\freezes\<freeze file> --expected-sha <payload_sha256> [--json PATH]
+python -m app.cli evaluate-squads ..\freezes\<freeze file> --expected-sha <payload_sha256> --policy availability_gate_v1
 ```
 
 `evaluate-squads` (read-only) builds each frozen model's best **legal** squad with an exact MILP and
 scores it bonus-free with automatic substitutions, validating the free formation against all seven fixed
 formations; see [docs/squad-optimization.md](docs/squad-optimization.md) and the matchday 5 results in
 [docs/md5-squad-evaluation.md](docs/md5-squad-evaluation.md).
+
+`--policy availability_gate_v1` adds an **experimental** selection policy next to the unchanged baseline:
+players Sport5 flagged Injured, Expelled or Missing in the frozen pre-deadline snapshot may not start (they may
+still be substitutes). It is a retrospective development diagnostic on matchdays 5–6, not a validated
+improvement; see [docs/availability-gate-v1.md](docs/availability-gate-v1.md) and the research record
+[docs/historical-backtesting-feasibility.md](docs/historical-backtesting-feasibility.md).
 
 ## Prospective Results
 

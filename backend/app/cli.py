@@ -15,6 +15,7 @@
     python -m app.cli evaluate-freeze FILE [--expected-sha SHA] [--json PATH]
                                       score a freeze after its matchday (read-only)
     python -m app.cli evaluate-squads FILE [--expected-sha SHA] [--json PATH] [--stage STAGE --budget N]
+                                      [--policy availability_gate_v1]
                                       best legal bonus-free squad per frozen model, scored with the results (read-only)
     python -m app.cli sync-uefa [--snapshot PATH] [--dry-run]
                                       import UEFA ten-season club coefficients for the current Sport5 teams
@@ -80,6 +81,7 @@ from app.prediction.freeze import (
     validate_models,
     write_freeze,
 )
+from app.prediction.availability_gate import POLICIES as SELECTION_POLICIES, AvailabilityLeak
 from app.prediction.squad_evaluation import evaluate_freeze_squads
 from app.prediction.squad_optimizer import SquadRulesUnavailable, Stage
 from app.services.deadlines import DeadlineUnverifiable, now_utc, season_round_deadline
@@ -688,8 +690,9 @@ async def run_evaluate_freeze(path: Path, expected_sha: str | None, json_path: P
 
 
 async def run_evaluate_squads(path: Path, expected_sha: str | None, json_path: Path | None,
-                              stage: str | None = None, budget: int | None = None) -> int:
-    """Read-only: the best legal bonus-free squad of each frozen model, scored with the verified results."""
+                              stage: str | None = None, budget: int | None = None, policy: str = "baseline") -> int:
+    """Read-only: the best legal bonus-free squad of each frozen model, scored with the verified results. With an
+    experimental policy, the baseline and the experimental selection are reported side by side."""
     mongo = create_client(settings)
     if mongo is None:
         print("MONGODB_URI is not set (see backend/.env.example).", file=sys.stderr)
@@ -697,8 +700,8 @@ async def run_evaluate_squads(path: Path, expected_sha: str | None, json_path: P
     repo = FantasyRepository(mongo[settings.mongodb_database])
     try:
         document = load_freeze(path, expected_sha)
-        report = await evaluate_freeze_squads(repo, document, now_utc(), Stage(stage) if stage else None, budget)
-    except (FreezeError, DeadlineUnverifiable, DatasetLeakageError, SquadRulesUnavailable) as exc:
+        report = await evaluate_freeze_squads(repo, document, now_utc(), Stage(stage) if stage else None, budget, policy)
+    except (FreezeError, DeadlineUnverifiable, DatasetLeakageError, SquadRulesUnavailable, AvailabilityLeak) as exc:
         print(f"Squad evaluation refused: {exc}", file=sys.stderr)
         return 1
     except PyMongoError as exc:
@@ -706,8 +709,34 @@ async def run_evaluate_squads(path: Path, expected_sha: str | None, json_path: P
         return 1
     finally:
         await mongo.close()
+    if "difference" in report:
+        _print_squad_report(report["baseline"], "BASELINE")
+        _print_squad_report(report["experimental"], "EXPERIMENTAL " + report["experimental"]["selection_policy"])
+        gate = report["experimental"]["availability_gate"]
+        print(f"  availability gate: categories {gate['categories']}, barred reasons {gate['reasons']} "
+              f"(snapshot {gate['snapshot_captured_at']}, deadline {gate['deadline']})")
+        print(f"  NOTE: {report['note']}")
+        for name, d in report["difference"]["common"].items():
+            if "baseline" not in d:
+                print(f"    {name}: {d}")
+                continue
+            b, e = d["baseline"], d["experimental"]
+            print(f"    {name:<16} actual {b['actual_bonus_free_squad_points']} -> {e['actual_bonus_free_squad_points']} | "
+                  f"XI pred {b['predicted_starting_xi']:.2f} -> {e['predicted_starting_xi']:.2f}, actual {b['actual_starting_xi']} -> "
+                  f"{e['actual_starting_xi']} | out {[x['player_id'] for x in d['starters_out']]} in {[x['player_id'] for x in d['starters_in']]} "
+                  f"| barred starters avoided {d['barred_starters_avoided']} {d['avoided_reasons']}")
+    else:
+        _print_squad_report(report, "BASELINE")
+    if json_path is not None:
+        with open(json_path, "x", encoding="utf-8") as fh:  # never overwrites
+            fh.write(json.dumps(report, indent=1, ensure_ascii=False, default=str))
+        print(f"report written to {json_path}")
+    return 0
+
+
+def _print_squad_report(report: dict, label: str) -> None:
     rules = report["rules"]
-    print(f"Legal-squad evaluation, season {report['season_id']} matchday {report['round_index']} "
+    print(f"[{label}] Legal-squad evaluation, season {report['season_id']} matchday {report['round_index']} "
           f"(payload {str(report['freeze_payload_sha256'])[:16]}); stage {rules['stage']}, budget {rules['budget']:,}, "
           f"max {rules['max_per_club']} per club; bonus-free (no captain multiplier, no chips)")
     print(f"  pool {report['pool']}")
@@ -722,11 +751,6 @@ async def run_evaluate_squads(path: Path, expected_sha: str | None, json_path: P
         for name, m in pop["models"].items():
             if m["status"] != "ok":
                 print(f"    {name}: {m['status']} ({m['reason']})")
-    if json_path is not None:
-        with open(json_path, "x", encoding="utf-8") as fh:  # never overwrites
-            fh.write(json.dumps(report, indent=1, ensure_ascii=False, default=str))
-        print(f"report written to {json_path}")
-    return 0
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -791,6 +815,8 @@ def main(argv: list[str] | None = None) -> int:
     sq.add_argument("--stage", choices=[s.value for s in Stage],
                     help="tournament stage for a round without a verified stage (sets the club limit); never guessed")
     sq.add_argument("--budget", type=int, help="squad budget for that stage (required for non-league stages)")
+    sq.add_argument("--policy", choices=list(SELECTION_POLICIES), default="baseline",
+                    help="selection policy; availability_gate_v1 (experimental) is reported next to the baseline")
     mg = commands.add_parser("migrate-round-entries", help="record per-round entries of teams saved before Step 17D.5")
     mg.add_argument("--dry-run", action="store_true", help="list exactly what would be written; writes nothing")
     commands.add_parser("rounds-check", help="read-only: schedule verification and stage-rule readiness")
@@ -822,7 +848,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "evaluate-freeze":
         return asyncio.run(run_evaluate_freeze(args.file, args.expected_sha, args.json, args.allow_version_mismatch))
     if args.command == "evaluate-squads":
-        return asyncio.run(run_evaluate_squads(args.file, args.expected_sha, args.json, args.stage, args.budget))
+        return asyncio.run(run_evaluate_squads(args.file, args.expected_sha, args.json, args.stage, args.budget, args.policy))
     if args.command == "backtest-gradient":
         seasons = [int(s) for s in args.seasons.split(",")] if args.seasons else None
         return asyncio.run(run_gradient_evaluation_command(args.allow_retrospective_positions, seasons, args.top_k, args.json))

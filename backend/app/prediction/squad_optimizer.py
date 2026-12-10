@@ -14,6 +14,11 @@ Objective (policy `xi_then_bench_v1`), solved exactly with SciPy's `milp` (HiGHS
 3. with both held, prefer the lowest player ids (deterministic tie-break).
 Captain and vice-captain are metadata only (the two highest-predicted starters); they never enter any score.
 
+Optional starter exclusions (`not_starters`): players who may be in the squad but never in the starting XI. The
+baseline passes none, which leaves the model above untouched. An experimental selection policy (for example
+`availability_gate_v1` in `app.prediction.availability_gate`) passes its gated players; the objective, the
+bench policy, the tie-break and every legality rule stay exactly as above, and `Squad.policy` names the policy.
+
 Scoring a squad (`score_squad`): starters who played score their points; for each position, the first starter
 who did not play is replaced by that position's substitute if the substitute played; unused substitutes score
 nothing; no captain multiplier. A player who appeared and scored 0 counts 0; a player who did not appear is
@@ -223,38 +228,49 @@ def _model(cands: list[Candidate], rules: SquadRules, formation: tuple[int, int,
     return np.array(rows), np.array(lo, dtype=float), np.array(hi, dtype=float)
 
 
-def _solve(c_vec, A, lo, hi, n2):
+def _solve(c_vec, A, lo, hi, n2, upper=None):
     res = milp(c=c_vec, constraints=LinearConstraint(A, lo, hi), integrality=np.ones(n2),
-               bounds=Bounds(np.zeros(n2), np.ones(n2)), options={"disp": False, "mip_rel_gap": 0})
+               bounds=Bounds(np.zeros(n2), np.ones(n2) if upper is None else upper), options={"disp": False, "mip_rel_gap": 0})
     return res
 
 
-def optimize_squad(candidates: Iterable[Candidate], rules: SquadRules, formation: tuple[int, int, int] | None = None) -> Squad:
+def optimize_squad(candidates: Iterable[Candidate], rules: SquadRules, formation: tuple[int, int, int] | None = None,
+                   not_starters: Iterable[int] = (), policy: str = POLICY_VERSION) -> Squad:
     """The exact optimum of the lexicographic objective described in the module docstring. The formation is
     free (chosen by the objective) unless `formation` = (DEF, MID, FWD) pins it, which is used to validate that
-    the free optimum equals the best of the separately optimized legal formations."""
+    the free optimum equals the best of the separately optimized legal formations. Players in `not_starters` may
+    be substitutes but never starters (their starter variable is fixed to 0); with none, this is the baseline."""
     cands = validate_candidates(candidates)
     n = len(cands)
     if n == 0:
         raise SquadInfeasible("no candidates")
     if formation is not None and tuple(formation) not in legal_formations(rules):
         raise ValueError(f"illegal formation {formation}")
+    blocked = frozenset(not_starters)
+    if blocked and policy == POLICY_VERSION:
+        raise ValueError("starter exclusions need a named experimental policy")
+    upper = None
+    if blocked:
+        upper = np.ones(2 * n)
+        for i, c in enumerate(cands):
+            if c.player_id in blocked:
+                upper[i] = 0.0
     A, lo, hi = _model(cands, rules, formation)
     pred = np.array([c.predicted for c in cands])
     zeros = np.zeros(n)
     stages = []
 
     # Stage 1: starting XI predicted points (milp minimizes).
-    res = _solve(np.concatenate([-pred, zeros]), A, lo, hi, 2 * n)
+    res = _solve(np.concatenate([-pred, zeros]), A, lo, hi, 2 * n, upper)
     if res.status != 0 or res.x is None:
-        raise SquadInfeasible(f"no legal squad: {res.message}")
+        raise SquadInfeasible(f"no legal squad: {res.message}" + (f" ({len(blocked)} players barred from the starting XI)" if blocked else ""))
     xi_opt = float(pred @ np.round(res.x[:n]))  # exact value of the integer solution, not the solver-reported objective
     stages.append({"objective": "max predicted starting XI", "value": xi_opt, "status": res.status, "message": res.message})
 
     # Stage 2: bench predicted points with the XI optimum held.
     A2 = np.vstack([A, np.concatenate([pred, zeros])])
     lo2, hi2 = np.append(lo, xi_opt - TOLERANCE * max(1.0, abs(xi_opt))), np.append(hi, np.inf)
-    res = _solve(np.concatenate([zeros, -pred]), A2, lo2, hi2, 2 * n)
+    res = _solve(np.concatenate([zeros, -pred]), A2, lo2, hi2, 2 * n, upper)
     if res.status != 0 or res.x is None:
         raise SquadInfeasible(f"bench stage failed: {res.message}")
     bench_opt = float(pred @ np.round(res.x[n:]))
@@ -264,7 +280,7 @@ def optimize_squad(candidates: Iterable[Candidate], rules: SquadRules, formation
     A3 = np.vstack([A2, np.concatenate([zeros, pred])])
     lo3, hi3 = np.append(lo2, bench_opt - TOLERANCE * max(1.0, abs(bench_opt))), np.append(hi2, np.inf)
     ranks = np.arange(1, n + 1, dtype=float)
-    res = _solve(np.concatenate([ranks, ranks]), A3, lo3, hi3, 2 * n)
+    res = _solve(np.concatenate([ranks, ranks]), A3, lo3, hi3, 2 * n, upper)
     if res.status != 0 or res.x is None:
         raise SquadInfeasible(f"tie-break stage failed: {res.message}")
     stages.append({"objective": "deterministic tie-break (lowest player ids)", "status": res.status})
@@ -284,18 +300,20 @@ def optimize_squad(candidates: Iterable[Candidate], rules: SquadRules, formation
         formation="-".join(str(len(starters_by_pos[p])) for p in POSITIONS[1:]),
         cost=sum(c.price for c in starters + bench), budget=rules.budget, club_counts=clubs,
         predicted_starting_xi=round(sum(c.predicted for c in starters), 6), predicted_bench=round(sum(c.predicted for c in bench), 6),
-        rules=rules, solver={"method": "scipy.optimize.milp (HiGHS), lexicographic, mip_rel_gap=0", "stages": stages,
+        rules=rules, policy=policy, solver={"method": "scipy.optimize.milp (HiGHS), lexicographic, mip_rel_gap=0", "stages": stages,
                              "candidates": n, "optimal": True,
-                             "formation_constraint": "free" if formation is None else formation_name(tuple(formation))},
+                             "formation_constraint": "free" if formation is None else formation_name(tuple(formation)),
+                             "starter_exclusions": len(blocked)},
     )
-    problems = check_squad(squad, {c.player_id: c for c in cands})
+    problems = check_squad(squad, {c.player_id: c for c in cands}, blocked)
     if problems:
         raise SquadInfeasible(f"solver returned an illegal squad: {problems}")
     return squad
 
 
-def check_squad(squad: Squad, candidates: dict[int, Candidate]) -> list[str]:
-    """Independent legality check of a squad against its rules and candidate attributes."""
+def check_squad(squad: Squad, candidates: dict[int, Candidate], not_starters: Iterable[int] = ()) -> list[str]:
+    """Independent legality check of a squad against its rules and candidate attributes (and, for an
+    experimental policy, its starter exclusions)."""
     rules, problems = squad.rules, []
     ids = squad.player_ids()
     if len(ids) != 15 or len(set(ids)) != 15:
@@ -323,10 +341,13 @@ def check_squad(squad: Squad, candidates: dict[int, Candidate]) -> list[str]:
     starters = {pid for v in squad.starters.values() for pid in v}
     if squad.captain_id not in starters or squad.vice_captain_id not in starters or squad.captain_id == squad.vice_captain_id:
         problems.append("captain/vice must be two different starters")
+    if starters & set(not_starters):
+        problems.append("a player barred from the starting XI was selected as a starter")
     return problems
 
 
-def formation_scan(candidates: Iterable[Candidate], rules: SquadRules) -> dict:
+def formation_scan(candidates: Iterable[Candidate], rules: SquadRules, not_starters: Iterable[int] = (),
+                   policy: str = POLICY_VERSION) -> dict:
     """Validation: the free optimum next to a separately optimized squad for every legal formation.
 
     `consistent` holds when the free XI optimum equals the best fixed-formation XI optimum within the
@@ -334,12 +355,12 @@ def formation_scan(candidates: Iterable[Candidate], rules: SquadRules) -> dict:
     tolerance of the best are reported as `tied`; the bench policy, then the lowest player ids, chose among them.
     """
     cands = validate_candidates(candidates)
-    free = optimize_squad(cands, rules)
+    free = optimize_squad(cands, rules, not_starters=not_starters, policy=policy)
     rows = {}
     for f in legal_formations(rules):
         name = formation_name(f)
         try:
-            sq = optimize_squad(cands, rules, f)
+            sq = optimize_squad(cands, rules, f, not_starters=not_starters, policy=policy)
             rows[name] = {"feasible": True, "squad": sq, "predicted_starting_xi": sq.predicted_starting_xi,
                           "predicted_bench": sq.predicted_bench, "cost": sq.cost,
                           "status": "optimal" if all(st["status"] == 0 for st in sq.solver["stages"]) else "not optimal"}
