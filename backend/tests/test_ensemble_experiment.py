@@ -11,7 +11,7 @@ from app.prediction import ensemble_experiment as ee
 FZ = os.environ.get("FANTASY_FREEZES_DIR", "C:/Users/omery/Documents/פרויקטים/Fantasy League AI/freezes")
 WF = os.path.join(FZ, "walk_forward_s12_20261210b")
 # Research-only modules that reuse the unchanged ensemble definitions; none is imported by the application.
-RESEARCH_USERS = ("population_comparison.py",)
+RESEARCH_USERS = ("population_comparison.py", "feature_audit.py")
 PRIVATE = os.path.isdir(WF) and all(os.path.exists(os.path.join(FZ, n)) for n, _ in ee.FREEZES.values())
 
 
