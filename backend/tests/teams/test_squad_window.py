@@ -57,12 +57,13 @@ class ReopenTest(unittest.TestCase):
         self.assertEqual((w.state, w.closes_at), ("open", at(2026, 4, 7, 19, 15)))
         self.assertEqual((w.locked_matchday.round_id, w.next_matchday.round_id), (MD1, MD2))
 
-    def test_a_match_ending_after_midnight_moves_the_reopening(self):
+    def test_a_match_ending_after_midnight_belongs_to_its_kickoff_day(self):
+        # The 22:00 match ends at 00:13: still played on 11 March, so the window reopens on 12 March at 08:00.
         fx = finished_md1(datetime(2026, 3, 12, 0, 13))
+        self.assertFalse(squad_window(rounds(), fx, at(2026, 3, 12, 7, 59)).editable)
         w = squad_window(rounds(), fx, at(2026, 3, 12, 8, 0))
-        self.assertFalse(w.editable)
-        self.assertEqual(w.opens_at, at(2026, 3, 13, 8, 0))
-        self.assertTrue(squad_window(rounds(), fx, at(2026, 3, 13, 8, 0)).editable)
+        self.assertTrue(w.editable)
+        self.assertEqual(w.locked_matchday.reopens_at, at(2026, 3, 12, 8, 0))
 
     def test_actual_completion_not_the_schedule(self):
         # The last match was suspended and finished three days late: the original schedule is ignored.

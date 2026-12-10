@@ -6,10 +6,19 @@ Fantasy Champions League, with one approved exception (rule 3's 08:00; Sport5 re
    Where Sport5 states the deadline of its current round (`exchangeEndDate`), it must equal this time;
    otherwise the schedule is treated as unverifiable and editing fails closed.
 2. It stays locked throughout the matchday.
-3. Editing reopens at 08:00 on the calendar day after the last match of the matchday actually finished,
-   taken from Sport5's confirmed end time (`ended_at`), never from the original schedule.
-4. Every fixture of every locked matchday must be confirmed final (finished, status 6, with an end time)
-   before reopening: a late, postponed or uncertain match keeps the squad locked.
+3. Editing reopens at 08:00 on the calendar day after the matchday's last playing date: the latest Israel
+   calendar date on which one of its matches was played. A match's playing date is the local date of its
+   kickoff as Sport5 currently states it (a rescheduled match carries its new kickoff), so a 22:00 match that
+   ends after midnight still belongs to its kickoff day. Sport5's end time (`ended_at`) is only the
+   confirmation that a match is final: Sport5 publishes final statuses and end times hours after the match
+   (round 290 shows end times of 08:04-08:14 on the following morning, and one 18 hours late), so its calendar
+   day is not the playing date. Exception: a final match whose end time is more than PLAYED_WITHIN after its
+   stated kickoff was evidently not played at that kickoff (suspended and resumed, or replayed without a new
+   kickoff); its playing date is then the end time's date, which can only make the reopening later.
+4. Every fixture of every locked matchday must be confirmed final (finished, status 6, with an end time that
+   is not in the future) before reopening: a late, postponed, cancelled or uncertain match keeps the squad
+   locked, whatever the calendar says. So editing opens at max(08:00 on the day after the last playing date,
+   the moment the data confirms every match final).
 5. Reopening never overrides the next matchday's lock: editing is only open strictly before it.
 
 Anything missing or inconsistent fails closed (state "unavailable"). This module decides editability from
@@ -27,6 +36,10 @@ from app.services.deadlines import SPORT5_TZ_NAME, DeadlineUnverifiable, from_sp
 
 LOCK_BEFORE_FIRST_KICKOFF = timedelta(minutes=30)  # Sport5: transfers close half an hour before the matchday
 REOPEN_LOCAL_TIME = time(8, 0)
+# Longest gap between a stated kickoff and Sport5's end time still read as "played at that kickoff". Covers the
+# match itself (up to ~3.5 hours with extra time, penalties and stoppages) plus Sport5's publication delay
+# (observed up to ~18 hours); a larger gap means the match was evidently played later than stated.
+PLAYED_WITHIN = timedelta(hours=48)
 FINISHED_STATUS = 6  # Sport5 gameStatus of a final result
 
 WindowState = Literal["open", "locked", "season_over", "unavailable"]
@@ -45,8 +58,9 @@ class MatchdayTimes:
     index: int | None
     first_kickoff: datetime  # aware, Asia/Jerusalem
     locks_at: datetime
-    completed_at: datetime | None  # confirmed end of the last match, when every match is final
-    reopens_at: datetime | None  # 08:00 the day after completed_at
+    completed_at: datetime | None  # Sport5's latest end time, when every match is confirmed final (a publication
+    #                                time, possibly hours after the match: never used for the reopening date)
+    reopens_at: datetime | None  # 08:00 the day after the last playing date, when every match is final
 
     def as_dict(self) -> dict:
         iso = lambda v: v.isoformat() if v is not None else None  # noqa: E731
@@ -88,10 +102,16 @@ def unavailable(detail: str = "") -> SquadWindow:
                        "לא ניתן לאמת כרגע את מועדי הנעילה של המחזור, ולכן שמירת הקבוצה חסומה זמנית. נסו שוב מאוחר יותר.")
 
 
-def reopening_time(completed_at: datetime) -> datetime:
-    """08:00 Israel time on the calendar day after `completed_at` (DST-safe: built from the local date)."""
-    local = completed_at.astimezone(sport5_zone())
+def reopening_time(last_played: datetime) -> datetime:
+    """08:00 Israel time on the calendar day after `last_played` (DST-safe: built from the local date)."""
+    local = last_played.astimezone(sport5_zone())
     return datetime.combine(local.date() + timedelta(days=1), REOPEN_LOCAL_TIME, tzinfo=sport5_zone())
+
+
+def playing_time(kickoff: datetime, ended: datetime) -> datetime:
+    """When a final match was played, for its calendar date (rule 3): its stated kickoff, unless Sport5's end
+    time is so far after it that the match evidently was not played then."""
+    return kickoff if ended - kickoff <= PLAYED_WITHIN else ended
 
 
 def matchday_times(round_: Round, fixtures: list[Fixture], now: datetime) -> MatchdayTimes:
@@ -101,18 +121,20 @@ def matchday_times(round_: Round, fixtures: list[Fixture], now: datetime) -> Mat
     kickoffs = [from_sport5(f.kickoff) for f in fixtures]
     first = min(kickoffs)
     final = [f.is_finished and f.status_code == FINISHED_STATUS and f.ended_at is not None for f in fixtures]
-    completed_at = None
+    completed_at = reopens_at = None
     if all(final):
-        ends = []
+        ends, played = [], []
         for f, kickoff in zip(fixtures, kickoffs):
             end = from_sport5(f.ended_at)
             if end < kickoff:
                 raise DeadlineUnverifiable(f"fixture {f.id} ended before its kickoff")
             ends.append(end)
+            played.append(playing_time(kickoff, end))
         # An end time still in the future is not a confirmed completion: the matchday stays unfinished.
-        completed_at = max(ends) if max(ends) <= now else None
-    return MatchdayTimes(round_.id, round_.index, first, first - LOCK_BEFORE_FIRST_KICKOFF, completed_at,
-                         reopening_time(completed_at) if completed_at is not None else None)
+        if max(ends) <= now:
+            completed_at = max(ends)
+            reopens_at = reopening_time(max(played))
+    return MatchdayTimes(round_.id, round_.index, first, first - LOCK_BEFORE_FIRST_KICKOFF, completed_at, reopens_at)
 
 
 @dataclass(frozen=True)

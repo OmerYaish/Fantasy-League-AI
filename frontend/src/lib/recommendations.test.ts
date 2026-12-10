@@ -78,7 +78,7 @@ describe("Add Player panel wiring", () => {
     expect(panel).toContain("<RecommendedPlayers state={recommended} clubs={clubs} onChoose={tryAdd} />");
     expect(panel).toContain("onAdd={() => void tryAdd(p)}");
     expect(panel).toContain("onClick={() => void tryAdd(detailsPlayer)}");
-    expect(panel).toMatch(/const tryAdd = \(player: Player\): string \| null => \{\n\s+const reason = onSelect\(player\);/);
+    expect(panel).toMatch(/const tryAdd = \(player: Player\): string \| null => \{\r?\n\s+const reason = onSelect\(player\);/);
     expect(myTeam).toContain("onSelect={onSelectForSlot}");
     expect(myTeam).toContain("squad={squad}");
   });
