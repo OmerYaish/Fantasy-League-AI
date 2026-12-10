@@ -7,7 +7,6 @@ import { api } from "@/lib/api";
 import {
   dataNotes,
   defaultRound,
-  finalityView,
   historyCell,
   participationView,
   pointsView,
@@ -188,16 +187,12 @@ export default function OfficialMatchday({ playerId }: { playerId: number }) {
   const detail = useLoad(base.status === "ready" && round !== null ? `${playerId}:${round}:${attempt}` : null, (signal) =>
     api.playerRound(playerId, round as number, signal),
   );
-  const finality = detail.status === "ready" ? finalityView(detail.value) : null;
 
   return (
     <section aria-labelledby={`official-${playerId}`} className="space-y-3">
-      <div className="flex items-baseline justify-between gap-3">
-        <h3 id={`official-${playerId}`} className="display text-lg">
-          נקודות ספורט5 לפי מחזור
-        </h3>
-        {finality && <span className={`stamp ${TONE[finality.tone]}`}>{finality.label}</span>}
-      </div>
+      <h3 id={`official-${playerId}`} className="display text-lg">
+        נקודות ספורט5 לפי מחזור
+      </h3>
 
       {(base.status === "loading" || base.status === "idle") && <div className="skeleton h-11" aria-busy="true" />}
       {(base.status === "error" || detail.status === "error") && (

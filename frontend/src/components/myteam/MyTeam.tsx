@@ -11,7 +11,7 @@ import { api, teamApi, TeamApiError, type SavedTeamDto, type TransfersDto } from
 import { loginPageHref } from "@/lib/auth";
 import { edit, initialDraft, isDirty, saveBlockers, transferSummary, type DraftState } from "@/lib/draft";
 import { shortName } from "@/lib/format";
-import { headerFigures, rowHint, seasonTotalView, type MatchdayResultDto, type MatchdayStatusDto } from "@/lib/matchdayResults";
+import { headerFigures, rowHint, seasonHint, seasonTotalView, type MatchdayResultDto, type MatchdayStatusDto } from "@/lib/matchdayResults";
 import { cardPoints, draftIsShownSquad, effectiveCaptainId, pitchRoundId, pitchSwitchAtMs, roundsToLoad } from "@/lib/pitchPoints";
 import { rulesFromSeason, type SlotTarget } from "@/lib/lineup";
 import { addPlayer, isSelectable, moveToBench, moveToStarters, removePlayer, setCaptain, squadPlayerIds, swapWithStarter, validateSquad, type EditResult } from "@/lib/squad";
@@ -434,6 +434,7 @@ export default function MyTeam() {
           matchdayHint={matchdayHint}
           totalPoints={seasonFigure?.value ?? null}
           totalNote={seasonFigure?.note ?? undefined}
+          totalHint={seasonHint(results?.season)}
           transfers={
             transfers.mode === "transfers"
               ? {

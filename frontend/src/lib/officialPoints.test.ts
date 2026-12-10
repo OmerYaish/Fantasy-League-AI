@@ -5,7 +5,6 @@ import { describe, expect, it } from "vitest";
 import {
   dataNotes,
   defaultRound,
-  finalityView,
   historyCell,
   participationView,
   pointsView,
@@ -130,15 +129,10 @@ describe("participationView", () => {
   });
 });
 
-describe("finalityView and dataNotes", () => {
-  it("labels provisional and final rounds", () => {
-    expect(finalityView(scorer)).toEqual({ label: "זמני", tone: "warn" });
-    expect(finalityView({ status: "captured", finality: "final" })).toEqual({ label: "סופי", tone: "good" });
-    expect(finalityView(notCaptured)).toBeNull();
-  });
-
-  it("notes provisional, partial and missing data", () => {
-    expect(dataNotes(scorer)).toEqual(["הנקודות עשויות להתעדכן עד לפרסום הסופי של ספורט5."]);
+describe("dataNotes", () => {
+  it("names partial and missing data, and never whether the points are provisional or final", () => {
+    expect(dataNotes(scorer)).toEqual([]); // provisional: shown as stored, with no note
+    expect(dataNotes({ ...scorer, finality: "final" })).toEqual([]);
     expect(dataNotes({ ...scorer, finality: "final", completeness: "partial" })).toEqual([
       "נקלטו נתונים רשמיים חלקיים בלבד למחזור זה; פירוט נוסף עשוי להיות זמין בספורט5.",
     ]);

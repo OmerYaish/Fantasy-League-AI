@@ -41,8 +41,12 @@ export interface MatchdayResultsResponse {
   matchdays?: MatchdayStatusDto[] | null; // null: the schedule could not be verified (nothing is claimed pending)
 }
 
-/** Results in season order (by matchday index, then round id). */
-const STATUS_LABEL: Record<ResultStatus, string> = { final: "סופי", provisional: "זמני", incomplete: "חסרים נתונים" };
+/**
+ * What the header says about a stored result's status. A provisional and a final total are shown alike: My Team
+ * does not label scores as provisional (the stored status and revisions are unchanged, and a correction simply
+ * replaces the figure). Missing data is still named.
+ */
+const STATUS_LABEL: Record<ResultStatus, string | null> = { final: null, provisional: null, incomplete: "חסרים נתונים" };
 
 /** A matchday that counts for the header: scored, or taken part in and still waiting (never one not entered). */
 export type MatchdayRow =
@@ -100,7 +104,7 @@ function matchdays(indexes: (number | null)[]): string {
 
 const waits = (indexes: (number | null)[], what: string) => `${matchdays(indexes)} ${indexes.length === 1 ? "ממתין" : "ממתינים"} ${what}`;
 
-/** The season figure and what qualifies it ("—" when nothing is known; a note whenever it is not final). */
+/** The season figure and what qualifies it ("—" when nothing is known; a note whenever matchdays are missing). */
 export function seasonTotalView(t: SeasonTotal): { value: number | null; note: string | null } {
   if (t.kind === "none") return { value: null, note: null };
   if (t.kind === "pending") {
@@ -116,8 +120,13 @@ export function seasonTotalView(t: SeasonTotal): { value: number | null; note: s
     if (t.awaiting.length) why.push(waits(t.awaiting, "לחישוב"));
     parts.push(`חלקי: ${why.join(", ")}`);
   }
-  if (t.provisional) parts.push("כולל ניקוד זמני");
   return { value: t.points, note: parts.length ? parts.join(" · ") : null };
+}
+
+/** What the header's season total covers: how many matchdays have a total in it (none when nothing does). */
+export function seasonHint(t: SeasonTotal | undefined): string | undefined {
+  if (!t || (t.kind !== "complete" && t.kind !== "partial")) return undefined;
+  return t.counted === 1 ? "מחזור אחד" : `${t.counted} מחזורים`;
 }
 
 /** What the header's matchday figure refers to, or why it is empty. */
@@ -125,7 +134,8 @@ export function rowHint(row: MatchdayRow): string {
   const label = `מחזור ${row.round_index ?? "—"}`;
   if (row.kind === "awaiting_score") return `${label} · ממתין לחישוב`;
   if (row.kind === "in_progress") return `${label} · בעיצומו`;
-  return `${label} · ${STATUS_LABEL[row.result.status]}`;
+  const status = STATUS_LABEL[row.result.status];
+  return status ? `${label} · ${status}` : label;
 }
 
 /**

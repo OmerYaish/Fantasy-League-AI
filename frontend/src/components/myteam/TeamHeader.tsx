@@ -1,16 +1,26 @@
 import { formatPoints, formatPrice } from "@/lib/format";
 
-function Fact({ label, value, hint, tone = "default", wrapHint = false }: { label: string; value: string; hint?: string; tone?: "default" | "bad"; wrapHint?: boolean }) {
+// Hairline dividers between figures: two per row on phones (budget, transfers / matchday points, season total),
+// one row of four from `sm`. The first figure of each row has no divider.
+const CELL =
+  "min-w-0 border-s border-ink-700 ps-3 sm:ps-5 [&:nth-child(odd)]:border-s-0 [&:nth-child(odd)]:ps-0 " +
+  "sm:[&:nth-child(odd)]:border-s sm:[&:nth-child(odd)]:ps-5 sm:first:border-s-0 sm:first:ps-0";
+
+function Fact({ label, value, hint, tone = "default", wrapHint = false, hintTone = "default" }: { label: string; value: string; hint?: string; tone?: "default" | "bad"; wrapHint?: boolean; hintTone?: "default" | "warn" }) {
   return (
-    <div className="min-w-0 border-s border-ink-700 ps-3 first:border-s-0 first:ps-0 sm:ps-5">
+    <div className={CELL}>
       <dt className="truncate text-xs font-semibold text-ink-300">{label}</dt>
       <dd className={`num mt-0.5 text-2xl font-extrabold leading-tight sm:text-3xl ${tone === "bad" ? "text-foul" : "text-snow"}`}>{value}</dd>
-      {hint && <p className={`mt-0.5 text-xs text-ink-400 ${wrapHint ? "whitespace-normal break-words" : "hidden truncate sm:block"}`}>{hint}</p>}
+      {hint && <p className={`mt-0.5 text-xs ${hintTone === "warn" ? "text-amber" : "text-ink-400"} ${wrapHint ? "whitespace-normal break-words" : "hidden truncate sm:block"}`}>{hint}</p>}
     </div>
   );
 }
 
-/** Title, matchday and the three squad figures set as plain type on hairline dividers. Unknown values show "—". */
+/**
+ * Title, matchday and the four figures set as plain type on hairline dividers. The two scoring figures, the
+ * matchday's points and the season total, are the same component, so they share size, weight and alignment.
+ * Unknown values show "—".
+ */
 export default function TeamHeader({
   matchdayIndex,
   totalMatchdays,
@@ -20,6 +30,7 @@ export default function TeamHeader({
   matchdayHint,
   totalPoints,
   totalNote,
+  totalHint,
   transfers,
 }: {
   matchdayIndex: number | null;
@@ -29,7 +40,8 @@ export default function TeamHeader({
   matchdayPoints: number | null;
   matchdayHint?: string; // what the matchday figure refers to (or why it is empty)
   totalPoints: number | null;
-  totalNote?: string; // why the season total is partial, pending or provisional
+  totalNote?: string; // why the season total is partial or pending (shown in place of totalHint, always visible)
+  totalHint?: string; // what the season total covers
   transfers: { value: string; hint: string };
 }) {
   return (
@@ -46,14 +58,11 @@ export default function TeamHeader({
                   מתוך <span className="num">{totalMatchdays}</span>
                 </>
               ) : null}
-              <span className="mx-2 text-ink-500">·</span>
             </>
           )}
-          סה״כ <span className="num font-bold text-snow">{formatPoints(totalPoints)}</span> נק׳
-          {totalNote && <span className="mt-0.5 block text-xs text-amber sm:ms-2 sm:mt-0 sm:inline">({totalNote})</span>}
         </p>
       </div>
-      <dl className="grid grid-cols-3">
+      <dl className="grid grid-cols-2 gap-y-4 sm:grid-cols-4">
         <Fact
           label="תקציב פנוי"
           value={formatPrice(remainingBudget)}
@@ -62,6 +71,13 @@ export default function TeamHeader({
         />
         <Fact label="העברות" value={transfers.value} hint={transfers.hint} wrapHint />
         <Fact label="נקודות במחזור" value={formatPoints(matchdayPoints)} hint={matchdayHint} />
+        <Fact
+          label="סה״כ נקודות"
+          value={formatPoints(totalPoints)}
+          hint={totalNote ?? totalHint}
+          wrapHint={Boolean(totalNote)}
+          hintTone={totalNote ? "warn" : "default"}
+        />
       </dl>
     </section>
   );

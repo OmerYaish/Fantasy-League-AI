@@ -106,19 +106,17 @@ export function participationView(
   return { label: "אין נתוני השתתפות", detail: null, tone: "warn" };
 }
 
-export function finalityView(d: Pick<OfficialRoundDetail, "status" | "finality">): { label: string; tone: Tone } | null {
-  if (d.status === "not_captured" || d.finality === null) return null;
-  return d.finality === "final" ? { label: "סופי", tone: "good" } : { label: "זמני", tone: "warn" };
-}
-
-/** Notes that qualify what is shown, in reading order. */
+/**
+ * Notes that qualify what is shown, in reading order. Scoring finality (`finality`: provisional or final) is never
+ * shown anywhere on the site (a product decision): the points are shown as stored, and a Sport5 correction simply
+ * replaces them. Missing, partial and conflicting data is still named.
+ */
 export function dataNotes(d: OfficialRoundDetail): string[] {
   const notes: string[] = [];
   if (d.status === "not_captured") return notes;
   if (d.completeness === "partial") notes.push("נקלטו נתונים רשמיים חלקיים בלבד למחזור זה; פירוט נוסף עשוי להיות זמין בספורט5.");
   if (d.completeness === "no_data") notes.push("לא נקלטו מספיק נתונים רשמיים לקביעת ההשתתפות במחזור זה.");
   if (d.conflicts?.length) notes.push("נמצאה אי־התאמה בין הנתונים הרשמיים. פרטי משחק ששויכו למחזור שגוי אינם מוצגים.");
-  if (d.finality === "provisional" && d.completeness !== "no_data") notes.push("הנקודות עשויות להתעדכן עד לפרסום הסופי של ספורט5.");
   if (d.category_points && d.category_points.sum !== null && !d.category_points.equals_total) {
     notes.push("סכום הנקודות לפי קטגוריות שונה מסך הנקודות שמסר ספורט5.");
   }
