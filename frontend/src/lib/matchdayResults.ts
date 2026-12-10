@@ -1,8 +1,9 @@
 // The My Team header's two scoring figures ("נקודות במחזור" and the season total), from the signed-in user's
 // stored matchday results (GET /api/me/results, computed on the server from Sport5's official player points
 // and each matchday's squad entry). Totals are shown exactly as stored: nothing is recomputed here, and a
-// missing or unscored matchday is never replaced by a zero. Only the fields the header reads are typed; the
-// response carries more (player lines, substitutions, captaincy), which this page does not display.
+// missing or unscored matchday is never replaced by a zero. Only the fields this page reads are typed; the
+// response carries more (player lines, substitutions). The pitch cards read the stored captaincy decision
+// (lib/pitchPoints.ts), never recomputing it.
 
 export type ResultStatus = "final" | "provisional" | "incomplete";
 
@@ -11,6 +12,9 @@ export interface MatchdayResultDto {
   round_index: number | null;
   status: ResultStatus;
   total: number | null;
+  /** The player whose points were doubled (the captain, or the vice-captain when the captain did not play);
+   * null when nobody's were, and always null in an incomplete result. Optional: older responses lack it. */
+  effective_captain_id?: number | null;
 }
 
 /**

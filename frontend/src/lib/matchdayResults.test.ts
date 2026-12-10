@@ -155,7 +155,8 @@ describe("My Team page", () => {
   });
 
   it("shows each card's points for the window's matchday only, never a player's own latest round", () => {
-    expect(myTeam).toContain("(p: Player) => pitchPoints(shownPoints, p.id)");
+    expect(myTeam).toContain("(p: Player) => cardPoints(shownPoints, p.id, doubled)");
+    expect(myTeam).toContain("effectiveCaptainId(shownPoints, shownRound, storedResults,");
     expect(myTeam).toContain("pitchRoundId(windowDto, now,");
     expect(myTeam).not.toMatch(/last_round/);
   });

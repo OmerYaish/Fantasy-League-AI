@@ -12,7 +12,7 @@ import { loginPageHref } from "@/lib/auth";
 import { edit, initialDraft, isDirty, saveBlockers, transferSummary, type DraftState } from "@/lib/draft";
 import { shortName } from "@/lib/format";
 import { headerFigures, rowHint, seasonTotalView, type MatchdayResultDto, type MatchdayStatusDto } from "@/lib/matchdayResults";
-import { pitchPoints, pitchRoundId, pitchSwitchAtMs, roundsToLoad } from "@/lib/pitchPoints";
+import { cardPoints, draftIsShownSquad, effectiveCaptainId, pitchRoundId, pitchSwitchAtMs, roundsToLoad } from "@/lib/pitchPoints";
 import { rulesFromSeason, type SlotTarget } from "@/lib/lineup";
 import { addPlayer, isSelectable, moveToBench, moveToStarters, removePlayer, setCaptain, squadPlayerIds, swapWithStarter, validateSquad, type EditResult } from "@/lib/squad";
 import { lockReason as windowLockReason, nextRefreshMs, windowState, type SquadWindowDto } from "@/lib/transferWindow";
@@ -241,7 +241,14 @@ export default function MyTeam() {
   const shownRound = data && now !== null ? pitchRoundId(windowDto, now, pointsMatchday(data.season, data.fixtures)) : null;
   const roundPoints = useRoundPoints(roundsToLoad(windowDto, shownRound), squadPlayerIds(draft.working), pointsRefresh);
   const shownPoints = roundPoints(shownRound);
-  const pointsFor = useCallback((p: Player) => pitchPoints(shownPoints, p.id), [shownPoints]);
+  // The captain's card shows his doubled contribution; who is doubled is team scoring's decision.
+  const storedResults = resultsState?.status === "ready" ? resultsState.results : null;
+  const doubled = effectiveCaptainId(shownPoints, shownRound, storedResults, {
+    captainId: draft.working.captainId,
+    viceCaptainId: draft.working.viceCaptainId,
+    isShownSquad: now !== null && draftIsShownSquad(windowDto, now),
+  });
+  const pointsFor = useCallback((p: Player) => cardPoints(shownPoints, p.id, doubled), [shownPoints, doubled]);
   // Until the clock and the server's window are known, editing stays disabled (fail closed).
   const windowView = windowDto === undefined || now === null ? ({ kind: "loading" } as const) : windowState(windowDto, now);
   const lockReason = windowLockReason(windowView);

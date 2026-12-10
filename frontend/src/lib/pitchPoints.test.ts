@@ -3,7 +3,11 @@ import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 
 import { formatPoints } from "./format";
-import { pitchPoints, pitchRoundId, pitchSwitchAtMs, readyState, roundsToLoad, type RoundPointDto, type RoundPointsResponse } from "./pitchPoints";
+import type { MatchdayResultDto } from "./matchdayResults";
+import {
+  cardPoints, draftIsShownSquad, effectiveCaptainId, pitchPoints, pitchRoundId, pitchSwitchAtMs, readyState, roundsToLoad,
+  type RoundPointDto, type RoundPointsResponse, type RoundPointsState,
+} from "./pitchPoints";
 import { windowState, type SquadWindowDto } from "./transferWindow";
 
 // Matchday 6 (round 290): Sport5 deadline 8 Dec 19:15 Israel time; first evening 8 Dec, second evening 9 Dec.
@@ -163,5 +167,114 @@ describe("My Team wiring", () => {
   it("ticks the clock at the lock and never reads the header's team results for the cards", () => {
     expect(myTeam).toContain("useNow(30_000, pitchSwitchAtMs(windowDto))");
     expect(myTeam).not.toMatch(/pointsFor[^\n]*results/);
+  });
+});
+
+describe("captain's card: effective contribution", () => {
+  // Round 290 as stored: Haaland (1039) captain, played, 6 official; Havertz (1274) vice, unused substitute, 0;
+  // Ulreich (1297) bench goalkeeper who played, -2; Mauro Júnior (1689) in no matchday squad, no points.
+  const ids = [1039, 1274, 1297, 1689, 1574];
+  const round290 = readyState(ids, response(290, [
+    row(1039, 290, 6, "played"), row(1274, 290, 0, "did_not_play"), row(1297, 290, -2, "played"),
+    row(1689, 290, null, "did_not_play"), row(1574, 290, 5, "played"),
+  ]));
+  const result = (status: MatchdayResultDto["status"], effective: number | null, round_id = 290): MatchdayResultDto => ({
+    round_id, round_index: 6, status, total: status === "incomplete" ? null : 31, effective_captain_id: effective,
+  });
+  const lockedSquad = { captainId: 1039, viceCaptainId: 1274, isShownSquad: true };
+  const cards = (state: RoundPointsState, effective: number | null) => ids.map((id) => cardPoints(state, id, effective));
+
+  it("doubles Haaland's 6 to 12 from the stored provisional result, and nobody else", () => {
+    const effective = effectiveCaptainId(round290, 290, [result("provisional", 1039)], lockedSquad);
+    expect(effective).toBe(1039);
+    expect(cards(round290, effective)).toEqual([12, 0, -2, 0, 5]);
+  });
+
+  it("uses a final result the same way", () => {
+    expect(effectiveCaptainId(round290, 290, [result("final", 1039)], lockedSquad)).toBe(1039);
+  });
+
+  it("follows the stored decision even when the draft on the pitch has a different captain", () => {
+    const laterDraft = { captainId: 1574, viceCaptainId: 1039, isShownSquad: false };
+    const effective = effectiveCaptainId(round290, 290, [result("provisional", 1039)], laterDraft);
+    expect(cards(round290, effective)).toEqual([12, 0, -2, 0, 5]);
+  });
+
+  it("doubles nobody when the stored result says nobody was doubled", () => {
+    expect(effectiveCaptainId(round290, 290, [result("provisional", null)], lockedSquad)).toBeNull();
+    expect(cards(round290, null)).toEqual([6, 0, -2, 0, 5]);
+  });
+
+  it("ignores another matchday's result (no fallback to earlier rounds)", () => {
+    const draft = { ...lockedSquad, isShownSquad: false };
+    expect(effectiveCaptainId(round290, 290, [result("final", 1574, 289)], draft)).toBeNull();
+  });
+
+  it("doubles negative captain points: -2 becomes -4", () => {
+    const state = readyState([7], response(290, [row(7, 290, -2, "played")]));
+    const effective = effectiveCaptainId(state, 290, [], { captainId: 7, viceCaptainId: 8, isShownSquad: true });
+    expect(cardPoints(state, 7, effective)).toBe(-4);
+  });
+
+  it("keeps a captain's official 0 at 0", () => {
+    const state = readyState([7], response(290, [row(7, 290, 0, "played")]));
+    expect(cardPoints(state, 7, effectiveCaptainId(state, 290, [], { captainId: 7, viceCaptainId: 8, isShownSquad: true }))).toBe(0);
+  });
+
+  it("moves the multiplier to a vice-captain who played when the captain did not, never doubling both", () => {
+    const state = readyState([7, 8], response(290, [row(7, 290, 0, "did_not_play"), row(8, 290, 4, "played")]));
+    const effective = effectiveCaptainId(state, 290, [], { captainId: 7, viceCaptainId: 8, isShownSquad: true });
+    expect(effective).toBe(8);
+    expect([cardPoints(state, 7, effective), cardPoints(state, 8, effective)]).toEqual([0, 8]);
+    // The stored result says the same once the matchday is scored.
+    expect(effectiveCaptainId(state, 290, [result("provisional", 8)], { captainId: 7, viceCaptainId: 8, isShownSquad: true })).toBe(8);
+  });
+
+  it("doubles nobody when neither captain nor vice-captain played", () => {
+    const state = readyState([7, 8], response(290, [row(7, 290, 0, "did_not_play"), row(8, 290, 0, "did_not_play")]));
+    expect(effectiveCaptainId(state, 290, [], { captainId: 7, viceCaptainId: 8, isShownSquad: true })).toBeNull();
+  });
+
+  it("decides nothing while the captain's data is missing; his card keeps the 0 fallback", () => {
+    const pending = readyState([7, 8], response(290, [row(8, 290, 4, "played")])); // captain's club plays evening 2
+    expect(effectiveCaptainId(pending, 290, [], { captainId: 7, viceCaptainId: 8, isShownSquad: true })).toBeNull();
+    const noData = readyState([7, 8], response(290, [row(7, 290, null, "no_data"), row(8, 290, 4, "played")]));
+    expect(effectiveCaptainId(noData, 290, [], { captainId: 7, viceCaptainId: 8, isShownSquad: true })).toBeNull();
+    expect(cardPoints(md6Empty, 10, 10)).toBe(0);
+  });
+
+  it("does not take the vice-captain's turn while the captain's participation is unknown", () => {
+    const state = readyState([7, 8], response(290, [row(8, 290, 4, "played")]));
+    expect(effectiveCaptainId(state, 290, [], { captainId: 7, viceCaptainId: 8, isShownSquad: true })).not.toBe(8);
+  });
+
+  it("falls back to the records for an incomplete stored result, without trusting its null captain", () => {
+    expect(effectiveCaptainId(round290, 290, [result("incomplete", null)], lockedSquad)).toBe(1039);
+  });
+
+  it("never applies the fallback to a draft that is not the shown matchday's squad", () => {
+    expect(effectiveCaptainId(round290, 290, [], { ...lockedSquad, isShownSquad: false })).toBeNull();
+  });
+
+  it("shows nothing doubled before points load, and unknown stays unknown", () => {
+    expect(effectiveCaptainId({ status: "loading" }, 290, [], lockedSquad)).toBeNull();
+    expect(cardPoints({ status: "loading" }, 1039, 1039)).toBeNull();
+    expect(cardPoints(round290, 999, 999)).toBeNull(); // not requested
+    expect(effectiveCaptainId(round290, null, [result("final", 1039)], lockedSquad)).toBeNull();
+  });
+
+  it("leaves the official records untouched (display only)", () => {
+    const before = JSON.stringify([...(round290 as Extract<RoundPointsState, { status: "ready" }>).byPlayer]);
+    cards(round290, effectiveCaptainId(round290, 290, [result("provisional", 1039)], lockedSquad));
+    expect(JSON.stringify([...(round290 as Extract<RoundPointsState, { status: "ready" }>).byPlayer])).toBe(before);
+    expect(pitchPoints(round290, 1039)).toBe(6); // raw value, as player details show it
+  });
+
+  it("knows when the pitch shows the shown matchday's locked squad", () => {
+    expect(draftIsShownSquad(inProgress, LOCK + 1)).toBe(true);
+    expect(draftIsShownSquad(open, LOCK - 1)).toBe(false); // cards show matchday 5; the draft is for 6
+    expect(draftIsShownSquad(open, LOCK)).toBe(true); // at the lock the cards switch to matchday 6
+    expect(draftIsShownSquad(null, LOCK)).toBe(false);
+    expect(draftIsShownSquad({ ...open, state: "unavailable" }, LOCK)).toBe(false);
   });
 });
