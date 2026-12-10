@@ -49,3 +49,10 @@ RF_COMPARISON = ("dummy_constant_mean", "dummy_player_mean", "wa_uefa_v1_1", "wa
 V11_COMPARISON = ("dummy_constant_mean", "dummy_player_mean", "wa_uefa", "wa_no_uefa", "wa_uefa_v1_1", *ABLATIONS)
 EVENT_COMPARISON = ("dummy_constant_mean", "dummy_player_mean", "wa_uefa_v1_1", "rf_uefa_v2_0", *EVENT_EXPERIMENTS)
 GB_COMPARISON = ("wa_uefa_v1_1", "rf_uefa_v2_0", *GB_EXPERIMENTS)
+
+# The selected production model for player recommendations (app/prediction/historical_labels.py): the registered
+# `gb_v4_two_stage` configuration refitted on historical_labels_v1 regression labels. A separate version; the four
+# original models above are unchanged.
+from .historical_labels import MODEL_ID as _TSHL_ID, TwoStageHistoricalLabels  # noqa: E402
+
+MODELS[_TSHL_ID] = lambda: TwoStageHistoricalLabels()

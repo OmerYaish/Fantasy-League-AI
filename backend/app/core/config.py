@@ -23,6 +23,8 @@ class Settings(BaseSettings):
     mongodb_uri: SecretStr | None = None  # e.g. an Atlas mongodb+srv:// connection string; never commit it
     mongodb_database: str = "fantasy_league"
     mongodb_timeout_ms: int = 5000
+    # Build the upcoming matchday's recommendation predictions in the background at startup (read-only).
+    recommendations_warm_up: bool = True
 
     # Google sign-in (OpenID Connect). The client secret and session secret stay server-side; sign-in is
     # refused until all three of google_client_id, google_client_secret and session_secret are set.

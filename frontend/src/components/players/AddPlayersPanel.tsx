@@ -2,8 +2,16 @@
 
 import { useEffect, useMemo, useState } from "react";
 
+import { api } from "@/lib/api";
 import { formatPoints, formatPrice, POSITION_LABEL } from "@/lib/format";
-import type { SlotTarget } from "@/lib/lineup";
+import type { SlotTarget, Squad } from "@/lib/lineup";
+import {
+  recommendationKey,
+  recommendationRequest,
+  recommendationsState,
+  type RecommendationsResponse,
+  type RecommendationsState,
+} from "@/lib/recommendations";
 import type { Player, Team } from "@/lib/types";
 
 import Icon from "@/components/ui/Icon";
@@ -12,6 +20,7 @@ import Modal from "@/components/ui/Modal";
 import PlayerDetails from "./PlayerDetails";
 import PlayerFilters, { EMPTY_FILTERS, filterPlayers, type PlayerFilterValues } from "./PlayerFilters";
 import PlayerPortrait from "./PlayerPortrait";
+import RecommendedPlayers from "./RecommendedPlayers";
 
 function PlayerRow({
   player,
@@ -50,9 +59,34 @@ function PlayerRow({
   );
 }
 
+/**
+ * Recommendations for the draft as it is now and the clicked slot: one request per panel (per draft and slot), never
+ * per render. A failure is an error state; nothing else in the panel depends on it.
+ */
+function useRecommendations(squad: Squad, target: SlotTarget, players: Player[], squadIds: Set<number>): RecommendationsState {
+  const key = recommendationKey(squad, target);
+  const [loaded, setLoaded] = useState<{ key: string; res: RecommendationsResponse | null } | null>(null);
+  const request = useMemo(() => JSON.parse(key) as ReturnType<typeof recommendationRequest>, [key]); // the request is its key
+  useEffect(() => {
+    const controller = new AbortController();
+    api.recommendations(request, controller.signal).then(
+      (res) => setLoaded({ key, res }),
+      () => {
+        if (!controller.signal.aborted) setLoaded({ key, res: null });
+      },
+    );
+    return () => controller.abort();
+  }, [key, request]);
+  return useMemo(() => {
+    if (loaded?.key !== key) return { status: "loading" };
+    return loaded.res === null ? { status: "error" } : recommendationsState(loaded.res, players, squadIds);
+  }, [loaded, key, players, squadIds]);
+}
+
 /** Player selection for an empty slot. The clicked "+" (`target`) decides starter or bench. */
 export default function AddPlayersPanel({
   target,
+  squad,
   players,
   teams,
   clubs,
@@ -62,6 +96,7 @@ export default function AddPlayersPanel({
   onClose,
 }: {
   target: SlotTarget;
+  squad: Squad; // the draft as it is now (after any removal), for the recommendations
   players: Player[];
   teams: Team[];
   clubs: Map<number, Team>;
@@ -73,7 +108,13 @@ export default function AddPlayersPanel({
   const [filters, setFilters] = useState<PlayerFilterValues>({ ...EMPTY_FILTERS, position: target.position });
   const [detailsId, setDetailsId] = useState<number | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const tryAdd = (player: Player) => setError(onSelect(player));
+  // The one add action of this panel: the regular list, the details sheet and the recommended cards all use it.
+  const tryAdd = (player: Player): string | null => {
+    const reason = onSelect(player);
+    setError(reason);
+    return reason;
+  };
+  const recommended = useRecommendations(squad, target, players, squadIds);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => e.key === "Escape" && onClose();
@@ -121,6 +162,7 @@ export default function AddPlayersPanel({
 
         {
           <>
+            <RecommendedPlayers state={recommended} clubs={clubs} onChoose={tryAdd} />
             <div className="space-y-2 border-b border-ink-700 p-4">
               <PlayerFilters
                 values={filters}
@@ -149,7 +191,7 @@ export default function AddPlayersPanel({
                   </div>
                   <ul className="divide-y divide-ink-700">
                     {results.map((p) => (
-                      <PlayerRow key={p.id} player={p} club={clubs.get(p.team_id)} inSquad={squadIds.has(p.id)} onDetails={() => setDetailsId(p.id)} onAdd={() => tryAdd(p)} />
+                      <PlayerRow key={p.id} player={p} club={clubs.get(p.team_id)} inSquad={squadIds.has(p.id)} onDetails={() => setDetailsId(p.id)} onAdd={() => void tryAdd(p)} />
                     ))}
                   </ul>
                 </>
@@ -177,7 +219,7 @@ export default function AddPlayersPanel({
                       {error}
                     </p>
                   )}
-                  <button type="button" onClick={() => tryAdd(detailsPlayer)} className="btn btn-primary w-full">
+                  <button type="button" onClick={() => void tryAdd(detailsPlayer)} className="btn btn-primary w-full">
                     <Icon name="plus" className="h-4 w-4" />
                     הוספה {target.kind === "starter" ? "להרכב הפותח" : "לספסל"}
                   </button>

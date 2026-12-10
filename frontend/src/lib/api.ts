@@ -1,6 +1,7 @@
 import type { MatchdayResultsResponse } from "./matchdayResults";
 import type { OfficialRoundDetail, OfficialRoundsResponse } from "./officialPoints";
 import type { RoundPointsResponse } from "./pitchPoints";
+import type { RecommendationsResponse } from "./recommendations";
 import type { SquadWindowDto } from "./transferWindow";
 import type { Fixture, MatchDetail, Player, PlayerDetail, Position, Season, Team } from "./types";
 
@@ -191,4 +192,21 @@ export const api = {
   /** One matchday's official points for a squad's players, in one request (the My Team pitch). */
   roundPoints: (roundId: number, playerIds: readonly number[], signal?: AbortSignal) =>
     getJson<RoundPointsResponse>(`/api/rounds/${roundId}/points?player_ids=${playerIds.join(",")}`, signal),
+  /** Recommended players for the clicked slot of the current draft (read-only; ranked server-side, no values). */
+  recommendations: async (body: unknown, signal?: AbortSignal): Promise<RecommendationsResponse> => {
+    let res: Response;
+    try {
+      res = await fetch(`${API_BASE_URL}/api/recommendations`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+        signal,
+      });
+    } catch (err) {
+      if (signal?.aborted) throw err;
+      throw new ApiError("השרת אינו זמין", null);
+    }
+    if (!res.ok) throw new ApiError(`שגיאת שרת (${res.status})`, res.status);
+    return (await res.json()) as RecommendationsResponse;
+  },
 };

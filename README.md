@@ -223,6 +223,12 @@ scores it bonus-free with automatic substitutions, validating the free formation
 formations; see [docs/squad-optimization.md](docs/squad-optimization.md) and the matchday 5 results in
 [docs/md5-squad-evaluation.md](docs/md5-squad-evaluation.md).
 
+The Add Player panel shows up to five **recommended players** ("שחקנים מומלצים") for the clicked slot:
+legal additions that keep the squad completable, ranked server-side by the
+`gb_v4_two_stage_historical_labels_v1` model (Two-Stage Gradient Boosting with the historical label
+correction). No predicted value is shown or sent to the browser, and a card uses the same add action as
+the list. See [docs/player-recommendations.md](docs/player-recommendations.md).
+
 ## Prospective Results
 
 These results come from predictions frozen before the Sport5 transfer deadline and scored after the

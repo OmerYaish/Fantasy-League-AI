@@ -280,9 +280,16 @@ class FakeCollection:
         self.docs = [d for d in self.docs if d is not doc]
         return _Result(deleted_count=1)
 
-    def find(self, query: dict[str, Any], sort: list[tuple[str, int]] | None = None) -> _Cursor:
+    def find(self, query: dict[str, Any], projection: dict[str, Any] | None = None,
+             sort: list[tuple[str, int]] | None = None) -> _Cursor:
+        """Like pymongo: the second positional argument is the projection (inclusion only, plus `_id: 0`)."""
         self._database.check(self.name, "find")
-        return _Cursor(copy.deepcopy(_sort([d for d in self.docs if _matches(d, _bson(query))], sort)))
+        docs = copy.deepcopy(_sort([d for d in self.docs if _matches(d, _bson(query))], sort))
+        if projection:
+            keep = {k for k, v in projection.items() if v and k != "_id"}
+            if keep:
+                docs = [{k: v for k, v in d.items() if k in keep or (k == "_id" and projection.get("_id", 1))} for d in docs]
+        return _Cursor(docs)
 
     def _pipeline(self, stages: list[dict[str, Any]], doc: dict[str, Any]) -> dict[str, Any]:
         """Top-level fields set by a pipeline of $set stages, evaluated against the current document."""

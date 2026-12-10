@@ -1,4 +1,5 @@
 """FastAPI entry point. Run with: uvicorn app.main:app --reload"""
+import asyncio
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
@@ -11,6 +12,7 @@ from app.api.auth import router as auth_router
 from app.api.fantasy_data import router as fantasy_data_router
 from app.api.health import router as health_router
 from app.api.points import router as points_router
+from app.api.recommendations import router as recommendations_router, warm as warm_recommendations
 from app.api.teams import router as teams_router
 from app.auth.log_redaction import install_access_log_redaction
 from app.core.config import settings
@@ -23,9 +25,13 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     # The client connects lazily, so the API (and /api/health) starts even if MongoDB is down.
     mongo = create_client(settings)
     app.state.db = None if mongo is None else mongo[settings.mongodb_database]
+    # Recommended players: the upcoming matchday's predictions are built in the background (read-only).
+    warm_up = asyncio.create_task(warm_recommendations(app)) if settings.recommendations_warm_up else None
     try:
         yield
     finally:
+        if warm_up is not None:
+            warm_up.cancel()
         if mongo is not None:
             await mongo.close()
 
@@ -67,3 +73,4 @@ app.include_router(fantasy_data_router, prefix="/api")
 app.include_router(auth_router, prefix="/api")
 app.include_router(teams_router, prefix="/api")
 app.include_router(points_router, prefix="/api")
+app.include_router(recommendations_router, prefix="/api")

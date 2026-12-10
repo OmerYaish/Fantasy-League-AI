@@ -551,6 +551,7 @@ export default function MyTeam() {
       {addTarget && (
         <AddPlayersPanel
           target={addTarget}
+          squad={squad}
           players={selectablePlayers}
           teams={teams}
           clubs={clubs}
