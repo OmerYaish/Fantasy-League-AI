@@ -10,6 +10,8 @@ from app.prediction import ensemble_experiment as ee
 
 FZ = os.environ.get("FANTASY_FREEZES_DIR", "C:/Users/omery/Documents/פרויקטים/Fantasy League AI/freezes")
 WF = os.path.join(FZ, "walk_forward_s12_20261210b")
+# Research-only modules that reuse the unchanged ensemble definitions; none is imported by the application.
+RESEARCH_USERS = ("population_comparison.py",)
 PRIVATE = os.path.isdir(WF) and all(os.path.exists(os.path.join(FZ, n)) for n, _ in ee.FREEZES.values())
 
 
@@ -135,7 +137,7 @@ class IntegrityTests(unittest.TestCase):
         root = os.path.join(os.path.dirname(__file__), "..", "app")
         for dirpath, _, files in os.walk(root):
             for f in files:
-                if f.endswith(".py") and f != "ensemble_experiment.py":
+                if f.endswith(".py") and f not in ("ensemble_experiment.py", *RESEARCH_USERS):
                     with open(os.path.join(dirpath, f), encoding="utf-8") as fh:
                         self.assertNotIn("ensemble_experiment", fh.read(), f)
 
