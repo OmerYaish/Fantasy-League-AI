@@ -25,7 +25,18 @@ export function formatPrice(price: number | null | undefined): string {
   return `⁧${millions} מ׳⁩`;
 }
 
-/** Points, with an em dash when not available (never a made-up zero). */
+/**
+ * A player's fantasy points as shown anywhere on the site (pitch cards, player lists, player details, matchday
+ * history). Product decision: a player without reported points for a matchday (did not play, unused substitute,
+ * match not played yet, data not captured) is shown as 0, never as "—" or a "not played / not reported" label.
+ * Presentation only: the data keeps null (missing) apart from a reported 0, and nothing is computed from this
+ * string. Negative points are kept. Team totals use formatPoints, where "—" still means "no result".
+ */
+export function formatPlayerPoints(points: number | null | undefined): string {
+  return points === null || points === undefined ? "0" : String(points);
+}
+
+/** Team points (header, standings), with an em dash when there is no result (never a made-up zero). */
 export function formatPoints(points: number | null | undefined): string {
   return points === null || points === undefined ? "—" : String(points);
 }

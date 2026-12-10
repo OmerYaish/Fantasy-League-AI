@@ -4,7 +4,7 @@ import { useEffect, useState } from "react";
 
 import Icon from "@/components/ui/Icon";
 import { api, ApiError } from "@/lib/api";
-import { formatPoints, formatPrice, POSITION_LABEL } from "@/lib/format";
+import { formatPlayerPoints, formatPrice, POSITION_LABEL } from "@/lib/format";
 import { formatDateTime, sport5TimeToMs } from "@/lib/time";
 import type { Player, PlayerDetail, Team } from "@/lib/types";
 
@@ -95,7 +95,7 @@ export default function PlayerDetails({
           <div className="flex items-stretch overflow-hidden rounded-md border border-ink-700">
             <dl className="shrink-0 border-e border-ink-700 bg-ink-900 px-3 py-2.5">
               <dt className="text-xs font-semibold text-ink-300">נקודות העונה</dt>
-              <dd className="num mt-0.5 text-figure font-extrabold leading-none">{formatPoints(stats.official_points)}</dd>
+              <dd className="num mt-0.5 text-figure font-extrabold leading-none">{formatPlayerPoints(stats.official_points)}</dd>
               <dd className="mt-1 text-2xs text-ink-400">לפי ספורט5</dd>
             </dl>
             <div className="flex min-w-0 items-center gap-3 px-3 py-2.5">

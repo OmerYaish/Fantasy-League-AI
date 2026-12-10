@@ -3,7 +3,7 @@
 import { useEffect, useMemo, useState } from "react";
 
 import { api } from "@/lib/api";
-import { formatPoints, formatPrice, POSITION_LABEL } from "@/lib/format";
+import { formatPlayerPoints, formatPrice, POSITION_LABEL } from "@/lib/format";
 import type { SlotTarget, Squad } from "@/lib/lineup";
 import {
   recommendationKey,
@@ -13,6 +13,7 @@ import {
   type RecommendationsState,
 } from "@/lib/recommendations";
 import type { Player, Team } from "@/lib/types";
+import { useScrollLock } from "@/lib/useScrollLock";
 
 import Icon from "@/components/ui/Icon";
 import Modal from "@/components/ui/Modal";
@@ -49,7 +50,7 @@ function PlayerRow({
       </button>
       <span className="num w-14 text-center text-lg font-bold">{formatPrice(player.price)}</span>
       <span className="num w-8 text-center text-ink-300" title="נקודות העונה">
-        {formatPoints(player.official_points)}
+        {formatPlayerPoints(player.official_points)}
       </span>
       {/* Every player stays listed; whether the addition is allowed is checked when "+" is pressed. */}
       <button type="button" onClick={onAdd} aria-label={`הוספת ${player.name ?? "השחקן"} לקבוצה`} className="btn btn-primary h-10 min-h-10 w-10 shrink-0 p-0">
@@ -115,6 +116,7 @@ export default function AddPlayersPanel({
     return reason;
   };
   const recommended = useRecommendations(squad, target, players, squadIds);
+  useScrollLock(); // the My Team page behind the drawer stays put
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => e.key === "Escape" && onClose();
@@ -162,40 +164,45 @@ export default function AddPlayersPanel({
 
         {
           <>
-            <RecommendedPlayers state={recommended} clubs={clubs} onChoose={tryAdd} />
-            <div className="space-y-2 border-b border-ink-700 p-4">
-              <PlayerFilters
-                values={filters}
-                onChange={setFilters}
-                teams={sortedTeams}
-                prices={prices}
-              />
-              <p className="text-xs font-semibold text-ink-300">
-                <span className="num text-sm text-snow">{results.length}</span> שחקנים · ממוינים לפי מחיר, מהיקר לזול
-              </p>
-            </div>
-            <div className="flex-1 overflow-y-auto">
-              {results.length === 0 ? (
-                <div className="px-6 py-12 text-center">
-                  <Icon name="search" className="mx-auto h-8 w-8 text-ink-500" />
-                  <p className="mt-2 font-semibold">לא נמצאו שחקנים התואמים לסינון</p>
-                  <p className="mt-1 text-sm text-ink-300">נסו להרחיב את טווח המחירים או לבחור קבוצה אחרת.</p>
-                </div>
-              ) : (
-                <>
-                  <div className="sticky top-0 z-10 flex gap-3 border-b border-ink-700 bg-ink-900 px-3 py-1.5 text-xs font-bold text-ink-400">
-                    <span className="flex-1">שחקן</span>
-                    <span className="w-14 text-center">מחיר</span>
-                    <span className="w-8 text-center">נק׳</span>
-                    <span className="w-10" />
+            {/* One scroll area for recommendations, filters and the list, so the wheel, a trackpad or a finger
+                anywhere on it scrolls the panel; `overscroll-contain` keeps its top and bottom from scrolling the
+                page. The recommendations row scrolls sideways on its own. */}
+            <div data-scroll-area className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
+              <RecommendedPlayers state={recommended} clubs={clubs} onChoose={tryAdd} />
+              <div className="space-y-2 border-b border-ink-700 p-4">
+                <PlayerFilters
+                  values={filters}
+                  onChange={setFilters}
+                  teams={sortedTeams}
+                  prices={prices}
+                />
+                <p className="text-xs font-semibold text-ink-300">
+                  <span className="num text-sm text-snow">{results.length}</span> שחקנים · ממוינים לפי מחיר, מהיקר לזול
+                </p>
+              </div>
+              <div>
+                {results.length === 0 ? (
+                  <div className="px-6 py-12 text-center">
+                    <Icon name="search" className="mx-auto h-8 w-8 text-ink-500" />
+                    <p className="mt-2 font-semibold">לא נמצאו שחקנים התואמים לסינון</p>
+                    <p className="mt-1 text-sm text-ink-300">נסו להרחיב את טווח המחירים או לבחור קבוצה אחרת.</p>
                   </div>
-                  <ul className="divide-y divide-ink-700">
-                    {results.map((p) => (
-                      <PlayerRow key={p.id} player={p} club={clubs.get(p.team_id)} inSquad={squadIds.has(p.id)} onDetails={() => setDetailsId(p.id)} onAdd={() => void tryAdd(p)} />
-                    ))}
-                  </ul>
-                </>
-              )}
+                ) : (
+                  <>
+                    <div className="sticky top-0 z-10 flex gap-3 border-b border-ink-700 bg-ink-900 px-3 py-1.5 text-xs font-bold text-ink-400">
+                      <span className="flex-1">שחקן</span>
+                      <span className="w-14 text-center">מחיר</span>
+                      <span className="w-8 text-center">נק׳</span>
+                      <span className="w-10" />
+                    </div>
+                    <ul className="divide-y divide-ink-700">
+                      {results.map((p) => (
+                        <PlayerRow key={p.id} player={p} club={clubs.get(p.team_id)} inSquad={squadIds.has(p.id)} onDetails={() => setDetailsId(p.id)} onAdd={() => void tryAdd(p)} />
+                      ))}
+                    </ul>
+                  </>
+                )}
+              </div>
             </div>
             <footer className="border-t border-ink-700 px-4 py-3 pb-[calc(0.75rem+env(safe-area-inset-bottom))] text-center text-xs text-ink-400">
               השחקן יתווסף לטיוטת הקבוצה בדף זה בלבד. יש לשמור את הקבוצה כדי לשמור את השינויים מקומית.

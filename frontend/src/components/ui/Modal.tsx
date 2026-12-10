@@ -2,6 +2,8 @@
 
 import { useEffect, useRef } from "react";
 
+import { useScrollLock } from "@/lib/useScrollLock";
+
 import Icon from "./Icon";
 
 const FOCUSABLE = 'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
@@ -28,10 +30,9 @@ export default function Modal({
     close.current = onClose;
   }, [onClose]);
 
+  useScrollLock();
   useEffect(() => {
     const opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-    const { overflow } = document.body.style;
-    document.body.style.overflow = "hidden";
     panel.current?.focus();
 
     const onKey = (e: KeyboardEvent) => {
@@ -60,7 +61,6 @@ export default function Modal({
     document.addEventListener("keydown", onKey, true);
     return () => {
       document.removeEventListener("keydown", onKey, true);
-      document.body.style.overflow = overflow;
       opener?.focus();
     };
   }, []);

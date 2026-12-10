@@ -1,6 +1,6 @@
 ﻿import PlayerPortrait from "@/components/players/PlayerPortrait";
 import Icon from "@/components/ui/Icon";
-import { formatPoints, shortName } from "@/lib/format";
+import { formatPlayerPoints, shortName } from "@/lib/format";
 import type { Player, Team } from "@/lib/types";
 
 export type CaptainRole = "captain" | "vice" | null;
@@ -24,7 +24,7 @@ export default function PlayerCard({
 }: {
   player: Player;
   club: Team | undefined;
-  points: number | null; // null = no confirmed points for the displayed matchday
+  points: number | null; // null = no confirmed points for the displayed matchday (shown as 0)
   role: CaptainRole;
   onSelect: (playerId: number) => void;
   onRemove?: (playerId: number) => void; // absent when the squad cannot be edited
@@ -46,7 +46,7 @@ export default function PlayerCard({
         type="button"
         onClick={() => onSelect(player.id)}
         className="group flex w-full flex-col items-center text-center"
-        aria-label={`${player.name ?? ""}${club?.name ? `, ${club.name}` : ""}${roleLabel ? `, ${roleLabel}` : ""}, ${points === null ? "אין נקודות" : `${points} נקודות`}`}
+        aria-label={`${player.name ?? ""}${club?.name ? `, ${club.name}` : ""}${roleLabel ? `, ${roleLabel}` : ""}, ${formatPlayerPoints(points)} נקודות`}
       >
         <div className="relative w-[80%] transition-transform duration-200 ease-out group-hover:-translate-y-0.5">
           <PlayerPortrait src={player.image_url} portrait={player.portrait_url} clubLogo={club?.logo_url} bare />
@@ -64,8 +64,8 @@ export default function PlayerCard({
         </div>
         <div className={`mt-1 w-full truncate text-2xs font-bold leading-tight text-white sm:text-sm ${TEXT_SHADOW}`}>{shortName(player.name)}</div>
         <div className={`text-base font-extrabold leading-tight text-spark-hi sm:text-lg ${TEXT_SHADOW}`}>
-          <span className="num">{formatPoints(points)}</span>
-          {points !== null && <span className="ms-0.5 text-2xs font-bold text-snow-dim">נק׳</span>}
+          <span className="num">{formatPlayerPoints(points)}</span>
+          <span className="ms-0.5 text-2xs font-bold text-snow-dim">נק׳</span>
         </div>
       </button>
     </div>

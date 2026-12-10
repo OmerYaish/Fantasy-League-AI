@@ -3,7 +3,6 @@ import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 
 import {
-  dataNotes,
   defaultRound,
   historyCell,
   participationView,
@@ -80,13 +79,19 @@ describe("pointsView", () => {
     expect(pointsView({ status: "captured", points: 0, points_reported: true })).toEqual({ value: "0", note: null });
   });
 
-  it("never turns unreported points into a zero", () => {
-    expect(pointsView({ status: "captured", points: null, points_reported: false })).toEqual({ value: "—", note: "לא דווחו נקודות" });
-    expect(pointsView({ status: "captured", points: 0, points_reported: false }).value).toBe("—");
+  it("keeps negative points", () => {
+    expect(pointsView({ status: "captured", points: -2, points_reported: true })).toEqual({ value: "-2", note: null });
   });
 
-  it("says when the round was not captured at all", () => {
-    expect(pointsView(notCaptured)).toEqual({ value: "—", note: "לא נקלטו נתונים" });
+  it("shows 0, with no missing-data wording, when no points were reported (the data itself stays null)", () => {
+    const unreported = { status: "captured" as const, points: null, points_reported: false };
+    expect(pointsView(unreported)).toEqual({ value: "0", note: null });
+    expect(unreported).toEqual({ status: "captured", points: null, points_reported: false }); // not rewritten
+    expect(pointsView({ status: "captured", points: 0, points_reported: false })).toEqual({ value: "0", note: null });
+  });
+
+  it("shows 0 when the round was not captured at all", () => {
+    expect(pointsView(notCaptured)).toEqual({ value: "0", note: null });
   });
 });
 
@@ -102,54 +107,30 @@ describe("participationView", () => {
     expect(participationView({ ...base, participation: "played", participation_evidence: "match_sheet_started" }).detail).toBe("פתח בהרכב");
   });
 
-  it("explains an unused substitute", () => {
-    expect(participationView({ ...base, participation: "did_not_play", participation_evidence: "match_sheet_bench_unused" }).detail).toBe(
-      "ישב על הספסל ולא נכנס",
-    );
+  it("says nothing for a player who did not play, whatever the reason (the data keeps the reason)", () => {
+    const silent = { label: "", detail: null, tone: "muted" };
+    const unused = { ...base, participation: "did_not_play" as const, participation_evidence: "match_sheet_bench_unused" };
+    expect(participationView(unused)).toEqual(silent);
+    expect(unused.participation).toBe("did_not_play"); // unchanged
+    expect(participationView({
+      status: "captured", participation: "did_not_play", participation_basis: "inferred_from_complete_match_sheets", participation_evidence: null,
+    })).toEqual(silent); // not in any matchday squad
   });
 
-  it("explains a player inferred absent from complete match sheets", () => {
-    const v = participationView({
-      status: "captured",
-      participation: "did_not_play",
-      participation_basis: "inferred_from_complete_match_sheets",
-      participation_evidence: null,
-    });
-    expect(v).toEqual({ label: "לא שיחק", detail: "לא הופיע בסגל של אף משחק במחזור", tone: "neutral" });
-  });
-
-  it("flags conflicting and missing participation instead of guessing", () => {
-    expect(participationView({ ...base, participation: "no_data", participation_evidence: "conflict" }).label).toBe("השתתפות לא ודאית");
-    expect(participationView({ ...base, participation: null, participation_evidence: null })).toEqual({
-      label: "אין נתוני השתתפות",
-      detail: null,
-      tone: "warn",
-    });
-    expect(participationView(notCaptured).label).toBe("אין נתונים רשמיים");
-  });
-});
-
-describe("dataNotes", () => {
-  it("names partial and missing data, and never whether the points are provisional or final", () => {
-    expect(dataNotes(scorer)).toEqual([]); // provisional: shown as stored, with no note
-    expect(dataNotes({ ...scorer, finality: "final" })).toEqual([]);
-    expect(dataNotes({ ...scorer, finality: "final", completeness: "partial" })).toEqual([
-      "נקלטו נתונים רשמיים חלקיים בלבד למחזור זה; פירוט נוסף עשוי להיות זמין בספורט5.",
-    ]);
-    expect(dataNotes({ ...scorer, completeness: "no_data" })).toEqual(["לא נקלטו מספיק נתונים רשמיים לקביעת ההשתתפות במחזור זה."]);
-    expect(dataNotes(notCaptured)).toEqual([]);
-  });
-
-  it("notes when category points do not add up to the total", () => {
-    const notes = dataNotes({ ...scorer, finality: "final", category_points: { source: "sport5", sum: 8, equals_total: false } });
-    expect(notes).toEqual(["סכום הנקודות לפי קטגוריות שונה מסך הנקודות שמסר ספורט5."]);
+  it("says nothing when participation is unknown, conflicting or not captured", () => {
+    const silent = { label: "", detail: null, tone: "muted" };
+    expect(participationView({ ...base, participation: "no_data", participation_evidence: "conflict" })).toEqual(silent);
+    expect(participationView({ ...base, participation: null, participation_evidence: null })).toEqual(silent);
+    expect(participationView({ ...base, participation: "no_data", participation_evidence: null })).toEqual(silent);
+    expect(participationView(notCaptured)).toEqual(silent);
   });
 });
 
 describe("statRows", () => {
-  it("does not hide captured categories whose values are unknown", () => {
-    expect(statRows([stat({ key: "assists", count: null, official_points: 0 })], false))
-      .toMatchObject([{ key: "assists", count: "—", points: "0" }]);
+  it("keeps a category Sport5 sent with points but no count, with an empty count (never invented)", () => {
+    expect(statRows([stat({ key: "assists", count: null, official_points: 3 })], false))
+      .toMatchObject([{ key: "assists", count: "", points: "+3" }]);
+    expect(statRows([stat({ key: "assists", count: null, official_points: null })], true)).toEqual([]); // nothing sent: hidden
   });
   it("lists only categories with a value by default, with exact counts and Sport5's points", () => {
     expect(statRows(scorer.stats, false).map((r) => [r.key, r.count, r.points, r.pointsTone])).toEqual([
@@ -160,11 +141,13 @@ describe("statRows", () => {
     ]);
   });
 
-  it("shows zeros as 0 and unsent categories as —", () => {
+  it("shows zeros as 0 and leaves out categories Sport5 did not send (no placeholder)", () => {
     const all = statRows(scorer.stats, true);
-    expect(all).toHaveLength(6);
+    expect(all).toHaveLength(5);
     expect(all.find((r) => r.key === "yellow")).toMatchObject({ count: "0", points: "0", available: true });
-    expect(all.find((r) => r.key === "own_goals")).toMatchObject({ count: "—", points: "—", pointsTone: "unknown", available: false });
+    expect(all.find((r) => r.key === "own_goals")).toBeUndefined();
+    expect(scorer.stats.find((s) => s.key === "own_goals")).toMatchObject({ available: false }); // the data is unchanged
+    expect(all.some((r) => r.count === "—" || r.points === "—")).toBe(false);
   });
 
   it("signs negative points with a true minus and keeps unknown categories by native key", () => {
@@ -246,24 +229,26 @@ describe("official matchday history", () => {
     finality: "provisional", round_complete: true, captured_at: null, revision: 1,
   });
 
-  it("shows Sport5's points, a reported zero, unreported points and uncaptured rounds differently", () => {
+  it("shows Sport5's points, keeps negatives, and shows 0 for a reported zero, unreported points and uncaptured rounds", () => {
     expect(historyCell({ round_id: 289, index: 5, captured: true, points: 9 })).toEqual({ value: "9", note: null, spoken: "9 נקודות" });
     expect(historyCell({ round_id: 289, index: 5, captured: true, points: 0 }).value).toBe("0");
     expect(historyCell({ round_id: 289, index: 5, captured: true, points: -2 }).value).toBe("−2");
-    expect(historyCell({ round_id: 289, index: 5, captured: true, points: null })).toMatchObject({ value: "—", note: "לא דווח" });
-    expect(historyCell({ round_id: 285, index: 1, captured: false, points: null })).toMatchObject({ value: "—", note: "לא נקלט" });
+    expect(historyCell({ round_id: 289, index: 5, captured: true, points: null })).toEqual({ value: "0", note: null, spoken: "0 נקודות" });
+    expect(historyCell({ round_id: 285, index: 1, captured: false, points: null })).toEqual({ value: "0", note: null, spoken: "0 נקודות" });
   });
 
-  it("marks every matchday not captured for a player with no official history", () => {
+  it("shows 0 for every matchday of a player with no official history", () => {
     const cells = roundOptions(rounds, [], now).map(historyCell);
-    expect(cells.map((c) => c.note)).toEqual(["לא נקלט", "לא נקלט"]);
-    expect(cells.every((c) => c.value === "—")).toBe(true);
+    expect(cells.map((c) => [c.value, c.note])).toEqual([["0", null], ["0", null]]);
   });
 
-  it("builds history only from official summaries", () => {
+  it("builds history only from official summaries; uncaptured stays uncaptured in the data", () => {
     const options = roundOptions(rounds, [captured(289, 0, true)], now);
-    expect(options.map((o) => historyCell(o).value)).toEqual(["—", "0"]);
-    expect(roundOptions(rounds, [captured(289, null, false)], now).map((o) => historyCell(o).note)).toEqual(["לא נקלט", "לא דווח"]);
+    expect(options.map((o) => [o.captured, o.points])).toEqual([[false, null], [true, 0]]); // missing is not a zero
+    expect(options.map((o) => historyCell(o).value)).toEqual(["0", "0"]);
+    const unreported = roundOptions(rounds, [captured(289, null, false)], now);
+    expect(unreported.map((o) => [o.captured, o.points])).toEqual([[false, null], [true, null]]);
+    expect(unreported.map((o) => historyCell(o).value)).toEqual(["0", "0"]);
   });
 
   it("no longer shows the legacy history with reconstructed points in player details", () => {

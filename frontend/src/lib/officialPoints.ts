@@ -74,93 +74,72 @@ export function utcMs(value: string | null | undefined): number | null {
   return Number.isNaN(ms) ? null : ms;
 }
 
-/** The big number: Sport5's points, or an explicit "not reported" (never a made-up 0). */
+/**
+ * The big number: Sport5's points, shown as 0 when none were reported or nothing was captured (presentation
+ * only, see formatPlayerPoints; `points_reported`, `participation` and the record itself are unchanged).
+ */
 export function pointsView(d: Pick<OfficialRoundDetail, "status" | "points" | "points_reported">): { value: string; note: string | null } {
-  if (d.status === "not_captured") return { value: "—", note: "לא נקלטו נתונים" };
-  if (!d.points_reported || d.points === null) return { value: "—", note: "לא דווחו נקודות" };
+  if (d.status === "not_captured" || !d.points_reported || d.points === null) return { value: "0", note: null };
   return { value: String(d.points), note: null };
 }
 
-/** How the player took part, worded from Sport5's evidence. */
+/**
+ * How the player took part, only when Sport5's evidence says he played ("שיחק", started or came on). Product
+ * decision: no non-participation or missing-data wording is shown (did not play, unused substitute, not in the
+ * squad, unknown or conflicting participation): the label is empty and the points show 0. Presentation only:
+ * `participation` and its evidence are unchanged in the data.
+ */
 export function participationView(
   d: Pick<OfficialRoundDetail, "status" | "participation" | "participation_basis" | "participation_evidence">,
 ): { label: string; detail: string | null; tone: Tone } {
-  if (d.status === "not_captured") return { label: "אין נתונים רשמיים", detail: null, tone: "muted" };
+  if (d.status === "not_captured" || d.participation !== "played") return { label: "", detail: null, tone: "muted" };
   const evidence = d.participation_evidence ?? "";
-  if (d.participation === "played") {
-    const detail = evidence.includes("match_sheet_substitute_in")
-      ? "נכנס כמחליף"
-      : evidence.includes("match_sheet_started")
-        ? "פתח בהרכב"
-        : null;
-    return { label: "שיחק", detail, tone: "good" };
-  }
-  if (d.participation === "did_not_play") {
-    if (d.participation_basis === "inferred_from_complete_match_sheets") {
-      return { label: "לא שיחק", detail: "לא הופיע בסגל של אף משחק במחזור", tone: "neutral" };
-    }
-    if (evidence.includes("match_sheet_bench_unused")) return { label: "לא שיחק", detail: "ישב על הספסל ולא נכנס", tone: "neutral" };
-    return { label: "לא שיחק", detail: null, tone: "neutral" };
-  }
-  if (evidence === "conflict") return { label: "השתתפות לא ודאית", detail: "מקורות ספורט5 סותרים", tone: "warn" };
-  return { label: "אין נתוני השתתפות", detail: null, tone: "warn" };
-}
-
-/**
- * Notes that qualify what is shown, in reading order. Scoring finality (`finality`: provisional or final) is never
- * shown anywhere on the site (a product decision): the points are shown as stored, and a Sport5 correction simply
- * replaces them. Missing, partial and conflicting data is still named.
- */
-export function dataNotes(d: OfficialRoundDetail): string[] {
-  const notes: string[] = [];
-  if (d.status === "not_captured") return notes;
-  if (d.completeness === "partial") notes.push("נקלטו נתונים רשמיים חלקיים בלבד למחזור זה; פירוט נוסף עשוי להיות זמין בספורט5.");
-  if (d.completeness === "no_data") notes.push("לא נקלטו מספיק נתונים רשמיים לקביעת ההשתתפות במחזור זה.");
-  if (d.conflicts?.length) notes.push("נמצאה אי־התאמה בין הנתונים הרשמיים. פרטי משחק ששויכו למחזור שגוי אינם מוצגים.");
-  if (d.category_points && d.category_points.sum !== null && !d.category_points.equals_total) {
-    notes.push("סכום הנקודות לפי קטגוריות שונה מסך הנקודות שמסר ספורט5.");
-  }
-  return notes;
+  const detail = evidence.includes("match_sheet_substitute_in")
+    ? "נכנס כמחליף"
+    : evidence.includes("match_sheet_started")
+      ? "פתח בהרכב"
+      : null;
+  return { label: "שיחק", detail, tone: "good" };
 }
 
 export interface StatRow {
   key: string;
   label: string;
-  count: string; // exact count, "—" when Sport5 did not send it or its value is unknown
+  count: string; // exact count; empty when Sport5 sent the category without a count (never invented)
   unit: "count" | "minutes";
-  points: string; // Sport5's own points for the category, signed ("+5", "-1", "0"), "—" when unknown
+  points: string; // Sport5's own points for the category, signed ("+5", "-1", "0"); empty when not sent
   pointsTone: "plus" | "minus" | "zero" | "unknown";
   available: boolean;
   active: boolean; // a non-zero count or points: shown in the short list
 }
 
 function signed(points: number | null): { text: string; tone: StatRow["pointsTone"] } {
-  if (points === null) return { text: "—", tone: "unknown" };
+  if (points === null) return { text: "", tone: "unknown" };
   if (points > 0) return { text: `+${points}`, tone: "plus" };
   if (points < 0) return { text: `−${Math.abs(points)}`, tone: "minus" };
   return { text: "0", tone: "zero" };
 }
 
 /**
- * Rows for the statistics table, in the backend's display order. The short list holds every category with
- * a non-zero count or points (unknown Sport5 categories included); `all` adds the zero and unsent ones.
- * Counts and points are Sport5's, unchanged.
+ * Rows for the statistics table, in the backend's display order: only categories Sport5 actually sent with a
+ * count or points (a category it did not send, or sent with neither, is left out rather than shown as missing).
+ * The short list holds every category with a non-zero count or points; `all` adds the zero ones. Counts and
+ * points are Sport5's, unchanged; a value it did not send stays empty, never a made-up number.
  */
 export function statRows(stats: OfficialStat[], all: boolean): StatRow[] {
   return stats
+    .filter((s) => s.available && (s.count !== null || s.official_points !== null))
     .map((s) => {
       const p = signed(s.official_points);
-      const active = (s.count ?? 0) !== 0 || (s.official_points ?? 0) !== 0
-        || (s.available && (s.count === null || s.official_points === null));
       return {
         key: s.key,
         label: s.label ?? s.native_key,
-        count: s.available && s.count !== null ? String(s.count) : "—",
+        count: s.count !== null ? String(s.count) : "",
         unit: s.unit,
-        points: s.available ? p.text : "—",
-        pointsTone: s.available ? p.tone : "unknown",
-        available: s.available,
-        active,
+        points: p.text,
+        pointsTone: p.tone,
+        available: true,
+        active: (s.count ?? 0) !== 0 || (s.official_points ?? 0) !== 0,
       };
     })
     .filter((r) => all || r.active);
@@ -197,8 +176,8 @@ export function roundOptions(rounds: Round[], summaries: OfficialRoundSummary[],
  * records are used; no reconstructed or estimated points ever fill a gap.
  */
 export function historyCell(o: RoundOption): { value: string; note: string | null; spoken: string } {
-  if (!o.captured) return { value: "—", note: "לא נקלט", spoken: "הנתונים הרשמיים טרם נקלטו" };
-  if (o.points === null) return { value: "—", note: "לא דווח", spoken: "לא דווחו נקודות" };
+  // Not captured, or no points reported: shown as 0 like any other matchday (presentation only).
+  if (!o.captured || o.points === null) return { value: "0", note: null, spoken: "0 נקודות" };
   const value = o.points < 0 ? `−${Math.abs(o.points)}` : String(o.points);
   return { value, note: null, spoken: `${o.points} נקודות` };
 }
