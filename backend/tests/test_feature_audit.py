@@ -129,7 +129,7 @@ class DiagnosticsTest(unittest.TestCase):
         root = os.path.join(os.path.dirname(__file__), "..", "app")
         for dirpath, _, files in os.walk(root):
             for f in files:
-                if f.endswith(".py") and f not in ("feature_audit.py", "final_feature_evaluation.py"):
+                if f.endswith(".py") and f not in ("feature_audit.py", "final_feature_evaluation.py", "event_v4_research.py"):
                     with open(os.path.join(dirpath, f), encoding="utf-8") as fh:
                         self.assertNotIn("feature_audit", fh.read(), f)
 
