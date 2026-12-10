@@ -7,7 +7,7 @@ from datetime import UTC, datetime, timedelta
 from app.prediction.gradient_boosting import EXPERIMENTS as GB_EXPERIMENTS
 from app.prediction.historical_labels import MODEL_ID
 from app.services.deadlines import RoundDeadline
-from app.services.recommendation_predictions import (MAX_AGE, PredictionCache, PredictionsUnavailable, SourceKey,
+from app.services.recommendation_predictions import (FAILURE_HOLD, MAX_AGE, PredictionCache, PredictionsUnavailable, SourceKey,
                                                      table_from_payload)
 
 NOW = datetime(2026, 12, 12, 10, 0, tzinfo=UTC)
@@ -88,3 +88,53 @@ class CacheTest(unittest.TestCase):
             self.get(SourceKey(12, 291, DEADLINE.deadline, "capture-b", "selection-a"))
         self.assertEqual(ctx.exception.reason, "inference_failed")
         self.assertIsNone(self.cache.table)
+
+
+class ConcurrencyTest(unittest.TestCase):
+    def test_concurrent_requests_share_one_build(self):
+        calls = []
+
+        async def slow(repo, deadline, now):
+            calls.append(now)
+            await asyncio.sleep(0.05)
+            return payload()
+        cache = PredictionCache(slow)
+
+        async def many():
+            return await asyncio.gather(*(cache.get(None, KEY, DEADLINE, NOW) for _ in range(8)))
+        tables = asyncio.run(many())
+        self.assertEqual(len(calls), 1)
+        self.assertTrue(all(t is tables[0] for t in tables))
+
+    def test_a_failure_is_not_rebuilt_by_waiting_or_later_requests_until_the_hold_ends(self):
+        calls = []
+
+        async def failing(repo, deadline, now):
+            calls.append(now)
+            await asyncio.sleep(0.05)
+            raise RuntimeError("fit failed")
+        cache = PredictionCache(failing)
+
+        async def many():
+            return await asyncio.gather(*(cache.get(None, KEY, DEADLINE, NOW) for _ in range(5)), return_exceptions=True)
+        results = asyncio.run(many())
+        self.assertEqual(len(calls), 1)
+        self.assertTrue(all(isinstance(r, PredictionsUnavailable) and r.reason == "inference_failed" for r in results))
+        with self.assertRaises(PredictionsUnavailable):
+            asyncio.run(cache.get(None, KEY, DEADLINE, NOW + FAILURE_HOLD - timedelta(seconds=1)))
+        self.assertEqual(len(calls), 1)
+        other = SourceKey(12, 291, DEADLINE.deadline, "capture-b", "selection-a")  # new inputs: try again at once
+        with self.assertRaises(PredictionsUnavailable):
+            asyncio.run(cache.get(None, other, DEADLINE, NOW))
+        with self.assertRaises(PredictionsUnavailable):
+            asyncio.run(cache.get(None, KEY, DEADLINE, NOW + FAILURE_HOLD))
+        self.assertEqual(len(calls), 3)
+
+    def test_a_payload_of_the_wrong_model_is_also_held_and_never_cached(self):
+        async def wrong(repo, deadline, now):
+            return payload(feature="verified_points_features_v1")
+        cache = PredictionCache(wrong)
+        with self.assertRaises(PredictionsUnavailable) as ctx:
+            asyncio.run(cache.get(None, KEY, DEADLINE, NOW))
+        self.assertEqual(ctx.exception.reason, "model_mismatch")
+        self.assertIsNone(cache.table)

@@ -27,7 +27,7 @@ def without(sq, pos, pid):
     return sq
 
 
-class RecommendationsApiTest(unittest.TestCase):
+class ApiCase(unittest.TestCase):
     def setUp(self):
         self.db = FakeDatabase()
         seed(self.db)
@@ -59,6 +59,9 @@ class RecommendationsApiTest(unittest.TestCase):
 
     def post(self, sq, kind="starter", position="MID"):
         return self.client.post("/api/recommendations", json={"squad": sq, "slot": {"kind": kind, "position": position}})
+
+
+class RecommendationsApiTest(ApiCase):
 
     def test_legal_players_best_first_with_card_fields_only(self):
         res = self.post(without(squad(), "MID", 23))
@@ -125,3 +128,31 @@ class RecommendationsApiTest(unittest.TestCase):
         after = {name: json.dumps(c.docs, default=str, sort_keys=True) for name, c in self.db._collections.items()}
         self.assertEqual({k: v for k, v in after.items() if k in before}, before)
         self.assertTrue(all(after[k] == "[]" for k in set(after) - set(before)))  # only reads (empty collections)
+
+
+class WarmUpTest(ApiCase):
+    """The start-up build uses the endpoint's gate: nothing is built while the window is locked."""
+
+    def warm(self, now):
+        import asyncio
+        from unittest import mock
+
+        from app.api import recommendations as rec
+        app.state.recommendation_predictions = PredictionCache(self.builder)
+        with mock.patch("app.services.deadlines.now_utc", lambda: now.astimezone(UTC)):
+            asyncio.run(rec.warm(app, delay=0))
+
+    def test_builds_once_while_the_window_is_open_and_requests_reuse_it(self):
+        self.warm(OPEN)
+        self.assertEqual(self.builds, 1)
+        self.assertEqual(self.post(without(squad(), "MID", 23)).json()["status"], "ok")
+        self.assertEqual(self.builds, 1)
+
+    def test_builds_nothing_while_the_window_is_locked(self):
+        self.warm(datetime(2026, 3, 10, 20, 0, tzinfo=IL))
+        self.assertEqual(self.builds, 0)
+
+    def test_without_a_database_it_does_nothing(self):
+        app.state.db = None
+        self.warm(OPEN)
+        self.assertEqual(self.builds, 0)

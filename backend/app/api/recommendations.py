@@ -14,6 +14,7 @@ Choosing one goes through the client's normal add action and, on save, the serve
 """
 from __future__ import annotations
 
+import asyncio
 import logging
 from typing import Literal
 
@@ -24,7 +25,7 @@ from pydantic import BaseModel, ConfigDict
 from app.api.auth import NO_STORE, Now
 from app.api.teams import Repo, current_season, feed_deadline
 from app.models.fantasy import PositionName
-from app.services.deadlines import DeadlineUnverifiable, season_round_deadline
+from app.services.deadlines import DeadlineUnverifiable, RoundDeadline, season_round_deadline
 from app.services.player_recommendations import (MAX_RECOMMENDATIONS, Slot, SquadInputError, candidates_from,
                                                  check_draft, legal_candidates, rank)
 from app.services.recommendation_predictions import PredictionCache, PredictionsUnavailable, build_predictions, source_key
@@ -58,23 +59,38 @@ def unavailable(reason: str) -> JSONResponse:
     return JSONResponse({"status": "unavailable", "reason": reason, "players": []}, headers=NO_STORE)
 
 
-@router.post("/recommendations")
-async def recommendations(body: RecommendationsIn, request: Request, repo: Repo, now: Now) -> JSONResponse:
-    season = await current_season(repo)
-    fixtures = await repo.fixtures(season.id)
+class NotOpen(Exception):
+    def __init__(self, reason: str):
+        self.reason = reason
+
+
+def open_round(season, fixtures, now) -> RoundDeadline:
+    """The upcoming matchday's deadline while squads can be edited for it, else NotOpen(reason). The endpoint and
+    the start-up warm-up use the same gate, so nothing is built for a matchday no request could use."""
     window = squad_window(season.rounds, fixtures, now, feed_deadline(season))
     if not window.editable or window.next_matchday is None:
-        return unavailable("window_locked")
+        raise NotOpen("window_locked")
     try:
         deadline = season_round_deadline(season, fixtures)
     except DeadlineUnverifiable:
-        return unavailable("deadline_unverifiable")
+        raise NotOpen("deadline_unverifiable") from None
     if deadline.round_id != window.next_matchday.round_id or deadline.passed(now):
-        return unavailable("round_mismatch")
+        raise NotOpen("round_mismatch")
+    return deadline
+
+
+@router.post("/recommendations")
+async def recommendations(body: RecommendationsIn, request: Request, repo: Repo, now: Now) -> JSONResponse:
+    season = await current_season(repo)
+    try:
+        deadline = open_round(season, await repo.fixtures(season.id), now)
+    except NotOpen as exc:
+        return unavailable(exc.reason)
 
     rules = SquadRules.from_season(season.rules)
-    players = await repo.players(season.id)
-    selection = await repo.selection(season)
+    # Independent reads, concurrently (one round trip's wait instead of three).
+    players, selection, teams = await asyncio.gather(repo.players(season.id), repo.selection(season),
+                                                     repo.teams(season.id))
     if not selection.available:
         return unavailable("selection_unavailable")
     known = candidates_from(players, {p.id for p in players})  # every pool player, for budget and club counts
@@ -96,16 +112,20 @@ async def recommendations(body: RecommendationsIn, request: Request, repo: Repo,
         log.info("recommendations unavailable: %s", exc)
         return unavailable(exc.reason)
     by_id = {p.id: p for p in players}
-    clubs = {t.id: t.name for t in await repo.teams(season.id)}
+    clubs = {t.id: t.name for t in teams}
     chosen = rank(table.values, legal, MAX_RECOMMENDATIONS)
     return JSONResponse({"status": "ok", "round_id": deadline.round_id, "players": [
         {"player_id": pid, "name": by_id[pid].name, "team_id": by_id[pid].team_id, "club": clubs.get(by_id[pid].team_id),
          "position": by_id[pid].position, "price": by_id[pid].price} for pid in chosen]}, headers=NO_STORE)
 
 
-async def warm(app) -> None:
-    """Builds the upcoming matchday's predictions in the background at startup, so the first panel does not wait.
-    Best effort: any failure is logged and the first request simply builds (or reports unavailable)."""
+WARM_UP_DELAY = 15  # seconds after start-up: the app is serving first, and a quick --reload restart builds nothing
+
+
+async def warm(app, delay: float = WARM_UP_DELAY) -> None:
+    """Builds the upcoming matchday's predictions in the background after start-up, so the first panel does not wait.
+    Only while squads can be edited for that matchday (the endpoint's own gate); otherwise nothing is built and the
+    first request after the window opens builds. Best effort: a failure is logged and never affects other endpoints."""
     from app.repositories.fantasy import FantasyRepository
     from app.services.deadlines import now_utc
 
@@ -113,13 +133,16 @@ async def warm(app) -> None:
     if db is None:
         return
     try:
+        await asyncio.sleep(delay)
         repo = FantasyRepository(db)
         season = await repo.latest_season()
         if season is None:
             return
         now = now_utc()
-        deadline = season_round_deadline(season, await repo.fixtures(season.id))
-        if deadline.passed(now):
+        try:
+            deadline = open_round(season, await repo.fixtures(season.id), now)
+        except NotOpen as exc:
+            log.info("recommendation warm-up skipped: %s", exc.reason)
             return
         selection = await repo.selection(season)
         if not selection.available:
@@ -128,5 +151,7 @@ async def warm(app) -> None:
             or PredictionCache(build_predictions)
         await cache.get(repo, await source_key(db, season.id, deadline, selection.meta().get("snapshot_id")), deadline, now)
         log.info("recommendation predictions ready for round %s", deadline.round_id)
+    except asyncio.CancelledError:
+        raise
     except Exception as exc:  # never affects startup or other endpoints
         log.warning("recommendation warm-up skipped: %s: %s", type(exc).__name__, exc)

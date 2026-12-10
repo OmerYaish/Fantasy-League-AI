@@ -51,8 +51,11 @@ stays MD1–MD6; no later matchday is used for research or validation.
 `app/services/recommendation_predictions.py` makes them exactly like a prospective freeze (`build_freeze`), for this
 model only, in memory: the round's latest pool capture before its deadline, features built from data before the
 round's cutoff, training on matchdays completed before the prediction time, and the approved Sport5 selection. Nothing
-is written to MongoDB or `freezes/`. A build takes about 30 seconds in a worker thread (the API keeps serving), runs
-in the background at startup (`RECOMMENDATIONS_WARM_UP`, on by default), and is reused while:
+is written to MongoDB or `freezes/`. A build takes about 30 seconds in a worker thread with its own event loop and
+database client, so the API keeps serving meanwhile. One build runs at a time: concurrent requests wait for it and
+share its result. With `RECOMMENDATIONS_WARM_UP` (on by default) it starts in the background 15 seconds after
+start-up, and only while squads can be edited for the upcoming matchday (the endpoint's own gate), so a locked
+window or a quick `--reload` restart builds nothing. A table is reused while:
 
 - it is for Sport5's current round and that round's deadline has not passed (no prediction is made or served after
   the deadline, so nothing after the lock can leak in);
@@ -62,7 +65,9 @@ in the background at startup (`RECOMMENDATIONS_WARM_UP`, on by default), and is 
   label policy, no feature policy.
 
 If inference fails or the check fails, the recommendations are unavailable; there is no fallback to another model or
-to an older table.
+to an older table. The failure is remembered for 5 minutes for the same inputs, so waiting and later requests answer
+"unavailable" at once instead of each starting another build; new inputs (pool capture, selection, round) retry at
+once. The regular player list never depends on any of this.
 
 ## Eligibility and ranking
 
