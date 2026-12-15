@@ -153,6 +153,17 @@ try {
     assert.equal(entries.find((entry) => entry.manager_name === "New manager").points, null);
   });
 
+  await check("standings are the only participant list and administrator removal is available directly on rows", async () => {
+    const details = alice.getByRole("region", { name: "פרטי הליגה", exact: true });
+    assert.equal(await details.getByRole("heading", { name: "משתתפים", exact: true }).count(), 0);
+    assert.equal(await details.getByRole("list", { name: "משתתפי הליגה", exact: true }).count(), 0);
+    const table = details.getByRole("table", { name: "טבלת הדירוג", exact: true });
+    await table.getByRole("row").filter({ hasText: "Bob" }).getByRole("button", { name: "הסרת כוכבי הדרום", exact: true }).waitFor();
+    assert.equal(await table.getByRole("row").filter({ hasText: "Alice" }).getByRole("button", { name: /^הסרת / }).count(), 0);
+    await details.getByRole("button", { name: "עזיבה וסגירת הליגה", exact: true }).waitFor();
+    await details.getByRole("region", { name: "הזמנת חברים", exact: true }).waitFor();
+  });
+
   await check("standings and long member names fit 320px, 375px, tablet and desktop", async () => {
     if (process.env.SCREENSHOT_DIR) await mkdir(process.env.SCREENSHOT_DIR, { recursive: true });
     for (const width of [320, 375, 768, 1440]) {
@@ -295,6 +306,57 @@ try {
     await alice.unroute(pattern);
   });
 
+  await check("controlled lock clock denies one second before and enables viewing exactly at lock, before kickoff, during and after unscored matches", async () => {
+    const phases = [
+      ["before_lock", "upcoming", false],
+      ["at_lock", "in_progress", true],
+      ["after_lock", "in_progress", true],
+      ["before_kickoff", "in_progress", true],
+      ["during_matches", "in_progress", true],
+      ["after_matches", "awaiting_score", true],
+    ];
+    try {
+      for (const [phase, state, permitted] of phases) {
+        const clock = await api(alice, "/api/review/clock", "POST", { phase });
+        assert.equal(clock.status, 200);
+        const time = Date.parse(clock.data.server_time);
+        const lock = Date.parse(clock.data.deadline);
+        if (phase === "before_lock") assert.equal(time, lock - 1000);
+        if (phase === "at_lock") assert.equal(time, lock);
+        if (phase === "after_lock") assert.equal(time, lock + 1000);
+        if (["at_lock", "after_lock", "before_kickoff"].includes(phase)) assert.ok(time < Date.parse(clock.data.first_kickoff));
+        await alice.getByLabel("תצוגת הטבלה", { exact: true }).selectOption("803");
+        await alice.getByRole("button", { name: "רענון הטבלה", exact: true }).click();
+        const rows = await assertServerRows(alice, leagueId, 803);
+        const bob = rows.find((entry) => entry.manager_name === "Bob");
+        assert.equal(bob.rounds.find((round) => round.round_id === 803).state, state);
+        assert.equal(bob.points, null);
+        const squad = await api(alice, historicalUrl(bobMember, 803));
+        const button = alice.getByRole("table", { name: "טבלת הדירוג", exact: true }).getByRole("row")
+          .filter({ hasText: "Bob" }).getByRole("button", { name: /^צפייה בהרכב של / });
+        if (!permitted) {
+          assert.equal(squad.status, 423);
+          assert.equal(await button.count(), 0);
+        } else {
+          assert.equal(squad.status, 200);
+          assert.equal(Date.parse(squad.data.locked_at), lock);
+          assert.equal(squad.data.result.state, "not_scored");
+          assert.equal(squad.data.result.total_points, null);
+          await button.click();
+          const dialog = alice.getByRole("dialog", { name: "הרכב משתתף למחזור", exact: true });
+          await dialog.getByRole("article", { name: "הרכב שמור למחזור", exact: true }).waitFor();
+          assert.ok((await dialog.innerText()).includes("אין עדיין תוצאה שמורה למחזור זה."));
+          await dialog.getByRole("button", { name: "סגירה", exact: true }).click();
+        }
+      }
+    } finally {
+      assert.equal((await api(alice, "/api/review/clock", "POST", { phase: "reset" })).status, 200);
+      await alice.getByLabel("תצוגת הטבלה", { exact: true }).selectOption("802");
+      await alice.getByRole("button", { name: "רענון הטבלה", exact: true }).click();
+      await assertServerRows(alice, leagueId, 802);
+    }
+  });
+
   await check("late round responses cannot replace a newer selection", async () => {
     let release, started, completed;
     const gate = new Promise((resolve) => { release = resolve; });
@@ -378,7 +440,8 @@ try {
     assert.equal(again.find((entry) => entry.manager_name === "Bob").points, 24);
     const privateView = await openSquad(bob, "Alice", "801");
     await alice.getByRole("button", { name: "רענון פרטי הליגה", exact: true }).click();
-    const remove = alice.getByRole("button", { name: "הסרת כוכבי הדרום", exact: true });
+    const remove = alice.getByRole("table", { name: "טבלת הדירוג", exact: true }).getByRole("row")
+      .filter({ hasText: "Bob" }).getByRole("button", { name: "הסרת כוכבי הדרום", exact: true });
     await remove.click();
     await alice.getByText(/לאחר ההסרה לא ניתן להצטרף מחדש לליגה/).waitFor();
     await alice.getByRole("button", { name: "אישור הפעולה", exact: true }).click();

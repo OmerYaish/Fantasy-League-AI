@@ -7,15 +7,16 @@ import { LeagueApiError, leaguesApi, type LeagueStandingsDto } from "@/lib/leagu
 
 import LeagueRead from "./LeagueRead";
 import MemberSquad from "./MemberSquad";
-import StandingsTable from "./StandingsTable";
+import StandingsTable, { type StandingMemberActions } from "./StandingsTable";
 
-function RoundTable({ data, onExpired, onRevoked }: {
+function RoundTable({ data, onExpired, onRevoked, memberActions }: {
   data: LeagueStandingsDto & { round_id: number }; onExpired: () => void; onRevoked: () => void;
+  memberActions?: StandingMemberActions;
 }) {
   const [memberId, setMemberId] = useState<string | null>(null);
   return (
     <>
-      <StandingsTable entries={data.entries} roundId={data.round_id} onViewSquad={(entry) => setMemberId(entry.member_id)} />
+      <StandingsTable entries={data.entries} roundId={data.round_id} onViewSquad={(entry) => setMemberId(entry.member_id)} memberActions={memberActions} />
       {memberId && <MemberSquad key={memberId} leagueId={data.league_id} memberId={memberId} seasonId={data.season_id}
         roundId={data.round_id} onClose={() => setMemberId(null)} onExpired={onExpired} onRevoked={onRevoked} />}
     </>
@@ -36,8 +37,9 @@ function StandingsRead({ leagueId, seasonId, roundId, onExpired, onRevoked, chil
   return <LeagueRead load={load} onExpired={onExpired} onRevoked={onRevoked}>{children}</LeagueRead>;
 }
 
-export default function LeagueStandings({ leagueId, seasonId, onExpired, onRevoked }: {
+export default function LeagueStandings({ leagueId, seasonId, onExpired, onRevoked, memberActions }: {
   leagueId: string; seasonId: number; onExpired: () => void; onRevoked: () => void;
+  memberActions?: StandingMemberActions;
 }) {
   const [roundId, setRoundId] = useState<number | null>(null);
   const [refresh, setRefresh] = useState(0);
@@ -64,11 +66,11 @@ export default function LeagueStandings({ leagueId, seasonId, onExpired, onRevok
                 {!rounds.length && <p className="mt-1 text-xs text-ink-300">רשימת המחזורים אינה זמינה כרגע.</p>}
               </div>
               {!overall.coverage_verified && <p className="notice notice-warn">לא ניתן לאמת את כיסוי הניקוד לעונה. סכומים חלקיים אינם מדורגים.</p>}
-              {roundId === null ? <StandingsTable entries={overall.entries} roundId={null} /> : !knownRound ? (
+              {roundId === null ? <StandingsTable entries={overall.entries} roundId={null} memberActions={memberActions} /> : !knownRound ? (
                 <p className="notice notice-warn">פרטי המחזור שנבחר אינם זמינים. בחרו תצוגה אחרת.</p>
               ) : (
                 <StandingsRead key={roundId} leagueId={leagueId} seasonId={seasonId} roundId={roundId} onExpired={onExpired} onRevoked={onRevoked}>
-                  {(data) => <RoundTable data={{ ...data, round_id: roundId }} onExpired={onExpired} onRevoked={onRevoked} />}
+                  {(data) => <RoundTable data={{ ...data, round_id: roundId }} onExpired={onExpired} onRevoked={onRevoked} memberActions={memberActions} />}
                 </StandingsRead>
               )}
               <p className="text-xs text-ink-300">בחרו מחזור ולחצו על שם קבוצה כדי לצפות בהרכב שמור. רק הרכבים ממחזורים שננעלו זמינים לצפייה.</p>

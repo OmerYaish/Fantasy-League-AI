@@ -2,7 +2,7 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 
-import type { LeagueStanding, RoundScoreState } from "@/lib/leaguesSource";
+import type { LeagueMember, LeagueStanding, RoundScoreState } from "@/lib/leaguesSource";
 
 import StandingsTable from "./StandingsTable";
 
@@ -87,5 +87,27 @@ describe("server-ranked league standings presentation", () => {
       roundId: 801, onViewSquad: () => {},
     }));
     expect(html.includes('aria-label="צפייה בהרכב של member"')).toBe(viewable);
+  });
+
+  it("places authorized removal on standings rows, never on the administrator or unmatched memberships", () => {
+    const members: LeagueMember[] = [
+      { member_id: "owner", team_name: "Owner team", manager_name: "Owner", is_admin: true, is_current_user: true },
+      { member_id: "friend", team_name: "Friend team", manager_name: "Friend", is_admin: false, is_current_user: false },
+    ];
+    for (const roundId of [null, 801]) {
+      const html = renderToStaticMarkup(createElement(StandingsTable, {
+        entries: [entry("owner"), entry("friend"), entry("unknown")], roundId,
+        memberActions: { members, busy: false, onRemove: () => {} },
+      }));
+      expect(html).toContain('aria-label="הסרת Friend team"');
+      expect(html).not.toContain('aria-label="הסרת Owner team"');
+      expect(html).not.toContain('aria-label="הסרת unknown"');
+      expect(html).toContain(">ניהול</th>");
+    }
+    expect(table([entry("friend")])).not.toContain("הסרה");
+    const busy = renderToStaticMarkup(createElement(StandingsTable, {
+      entries: [entry("friend")], roundId: null, memberActions: { members, busy: true, onRemove: () => {} },
+    }));
+    expect(busy).toMatch(/disabled="" aria-label="הסרת Friend team"/);
   });
 });

@@ -1,6 +1,21 @@
 import { formatPoints } from "@/lib/format";
 import { standingView } from "@/lib/leagueStandings";
-import type { LeagueStanding } from "@/lib/leaguesSource";
+import type { LeagueMember, LeagueStanding } from "@/lib/leaguesSource";
+
+export interface StandingMemberActions {
+  members: LeagueMember[];
+  busy: boolean;
+  onRemove: (member: LeagueMember) => void;
+}
+
+function MemberAction({ entry, actions }: { entry: LeagueStanding; actions: StandingMemberActions | undefined }) {
+  const member = actions?.members.find((member) => member.member_id === entry.member_id);
+  if (!actions || !member || member.is_admin) return null;
+  return (
+    <button type="button" className="btn btn-ghost shrink-0 text-sm" disabled={actions.busy}
+      aria-label={`הסרת ${member.team_name ?? member.manager_name ?? "משתתף"}`} onClick={() => actions.onRemove(member)}>הסרה</button>
+  );
+}
 
 function TeamName({ entry, roundId, onViewSquad }: {
   entry: LeagueStanding; roundId: number | null; onViewSquad?: (entry: LeagueStanding) => void;
@@ -31,8 +46,9 @@ function Score({ entry, roundId }: { entry: LeagueStanding; roundId: number | nu
   );
 }
 
-export default function StandingsTable({ entries, roundId, onViewSquad }: {
+export default function StandingsTable({ entries, roundId, onViewSquad, memberActions }: {
   entries: LeagueStanding[]; roundId: number | null; onViewSquad?: (entry: LeagueStanding) => void;
+  memberActions?: StandingMemberActions;
 }) {
   if (!entries.length) return <p className="py-5 text-center text-sm text-ink-300">אין משתתפים להצגה.</p>;
   return (
@@ -45,6 +61,7 @@ export default function StandingsTable({ entries, roundId, onViewSquad }: {
             <th scope="col" className="px-3 py-3 text-start">קבוצה ומנהל</th>
             <th scope="col" className="w-28 px-3 py-3 text-center">{roundId === null ? "סה״כ נקודות" : "נקודות במחזור"}</th>
             <th scope="col" className="w-48 px-3 py-3 text-start">נתוני הניקוד</th>
+            {memberActions && <th scope="col" className="w-20 px-2 py-3 text-center">ניהול</th>}
           </tr>
         </thead>
         <tbody>
@@ -54,6 +71,7 @@ export default function StandingsTable({ entries, roundId, onViewSquad }: {
               <td className="px-3 py-3"><TeamName entry={entry} roundId={roundId} onViewSquad={onViewSquad} /></td>
               <td className="px-3 py-3 text-center"><Score entry={entry} roundId={roundId} /></td>
               <td className="px-3 py-3 text-xs text-ink-300">{standingView(entry, roundId).note}</td>
+              {memberActions && <td className="px-2 py-3 text-center"><MemberAction entry={entry} actions={memberActions} /></td>}
             </tr>
           ))}
         </tbody>
@@ -65,6 +83,7 @@ export default function StandingsTable({ entries, roundId, onViewSquad }: {
             <span className="min-w-0 flex-1">
               <TeamName entry={entry} roundId={roundId} onViewSquad={onViewSquad} />
               <span className="mt-1 block text-xs text-ink-300">{standingView(entry, roundId).note}</span>
+              {memberActions && <span className="mt-2 block"><MemberAction entry={entry} actions={memberActions} /></span>}
             </span>
             <span className="w-16 shrink-0 text-center"><Score entry={entry} roundId={roundId} /></span>
           </li>

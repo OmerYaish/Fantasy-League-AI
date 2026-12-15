@@ -10,6 +10,7 @@ import secrets
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from html import escape
+from typing import Literal
 from urllib.parse import parse_qs, urlencode, urlsplit
 from uuid import uuid4
 
@@ -19,7 +20,7 @@ from bson import ObjectId
 from fastapi import Body, FastAPI, HTTPException, Request
 from fastapi.responses import HTMLResponse, RedirectResponse
 
-from app.api.auth import NO_STORE, CurrentUser, SameOrigin, get_oidc, get_settings
+from app.api.auth import NO_STORE, CurrentUser, SameOrigin, get_now, get_oidc, get_settings
 from app.auth.oidc import JWKS_URI, TOKEN_ENDPOINT, GoogleOIDC
 from app.core.canonical import canonical_sha256
 from app.core.config import Settings
@@ -28,6 +29,7 @@ from app.main import (
     points_router, recommendations_router, teams_router,
 )
 from app.repositories.leagues import LeagueStore
+from app.repositories.fantasy import FantasyRepository
 from app.repositories.teams import TeamRecord
 from app.services.round_entries import squad_for_round
 from app.services.squad_window import matchday_schedule
@@ -84,7 +86,7 @@ def fixture_database():
     }) for i, f in enumerate(league_fixtures())]
     players = league_players()
     seed(db, fixtures=fixtures, season_rounds=rounds, players=players)
-    db.clock = lambda: datetime.now(UTC).replace(tzinfo=None)
+    db.clock = lambda: review_now().replace(tzinfo=None)
     db["seasons"].docs[0]["name"] = "Synthetic browser review season"
     db["seasons"].docs[0]["current_round_id"] = LEAGUE[2]
     db["teams"].docs[:] = [
@@ -150,6 +152,7 @@ def fixture_database():
 
 @asynccontextmanager
 async def lifespan(app):
+    app.state.review_now = None
     db, users = fixture_database()
     app.state.db = db
     store = LeagueStore(db)
@@ -169,8 +172,15 @@ for router in (health_router, fantasy_data_router, auth_router, leagues_router, 
 config = Settings(_env_file=None, mongodb_uri=None, app_base_url=ORIGIN, google_client_id=CLIENT_ID,
                   google_client_secret=CLIENT_SECRET, session_secret=secrets.token_urlsafe(48),
                   recommendations_warm_up=False)
+
+
+def review_now():
+    return app.state.review_now or datetime.now(UTC)
+
+
 app.dependency_overrides[get_settings] = lambda: config
 app.dependency_overrides[get_oidc] = lambda: provider
+app.dependency_overrides[get_now] = review_now
 
 
 @app.middleware("http")
@@ -211,3 +221,30 @@ async def fixture_correction(request: Request, user: CurrentUser, _: SameOrigin,
             doc.update(total=total, revision=doc["revision"] + 1)
             return {"updated": True}
     raise HTTPException(404)
+
+
+@app.post("/api/review/clock")
+async def fixture_clock(request: Request, user: CurrentUser, _: SameOrigin,
+                        phase: Literal["before_lock", "at_lock", "after_lock", "before_kickoff",
+                                       "during_matches", "after_matches", "reset"] = Body(embed=True)):
+    """Control only this isolated app's clock and synthetic fixture status, never the system clock."""
+    db = request.app.state.db
+    schedule = matchday_schedule(league_rounds(), await FantasyRepository(db).fixtures(SEASON_ID), review_now())[0]
+    target = next(m for m in schedule if m.round_id == LEAGUE[2])
+    times = {
+        "before_lock": target.locks_at - timedelta(seconds=1),
+        "at_lock": target.locks_at,
+        "after_lock": target.locks_at + timedelta(seconds=1),
+        "before_kickoff": target.first_kickoff - timedelta(seconds=1),
+        "during_matches": target.first_kickoff + timedelta(minutes=1),
+        "after_matches": target.first_kickoff + timedelta(days=1),
+        "reset": None,
+    }
+    app.state.review_now = times[phase]
+    for fixture in db["fixtures"].docs:
+        if fixture["round_id"] == LEAGUE[2]:
+            finished = phase == "after_matches"
+            fixture.update(is_finished=finished, status_code=6 if finished else 1,
+                           ended_at=fixture["kickoff"] + timedelta(minutes=115) if finished else None)
+    return {"server_time": review_now().isoformat(), "deadline": target.locks_at.isoformat(),
+            "first_kickoff": target.first_kickoff.isoformat()}
