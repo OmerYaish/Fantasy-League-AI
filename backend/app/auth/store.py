@@ -140,12 +140,12 @@ class AuthStore:
         })
         return token
 
-    async def session_user(self, token: str, now: datetime) -> User | None:
+    async def session_user(self, token: str, now: datetime, *, touch: bool = True) -> User | None:
         """The session's user, if the session exists and has not expired (TTL cleanup is not relied on)."""
         session = await self._db[SESSIONS].find_one({"token_hash": self.hash_token(token), "expires_at": {"$gt": now}})
         if session is None:
             return None
-        if now - _utc(session["last_seen_at"]) > TOUCH_INTERVAL:
+        if touch and now - _utc(session["last_seen_at"]) > TOUCH_INTERVAL:
             await self._db[SESSIONS].update_one({"_id": session["_id"]}, {"$set": {"last_seen_at": now}})
         return await self.get_user(session["user_id"])
 

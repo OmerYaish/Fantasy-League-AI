@@ -11,6 +11,7 @@ from pymongo.errors import ConnectionFailure, PyMongoError
 from app.api.auth import router as auth_router
 from app.api.fantasy_data import router as fantasy_data_router
 from app.api.health import router as health_router
+from app.api.leagues import router as leagues_router
 from app.api.points import router as points_router
 from app.api.recommendations import router as recommendations_router, warm as warm_recommendations
 from app.api.teams import router as teams_router
@@ -71,6 +72,7 @@ def database_error(request: Request, exc: PyMongoError) -> JSONResponse:
 app.include_router(health_router, prefix="/api")
 app.include_router(fantasy_data_router, prefix="/api")
 app.include_router(auth_router, prefix="/api")
+app.include_router(leagues_router, prefix="/api")
 app.include_router(teams_router, prefix="/api")
 app.include_router(points_router, prefix="/api")
 app.include_router(recommendations_router, prefix="/api")

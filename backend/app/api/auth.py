@@ -75,7 +75,7 @@ async def get_store(request: Request, config: Annotated[AuthConfig | None, Depen
     if config is None or db is None:
         return None
     store = AuthStore(db, config.session_secret)
-    if not getattr(request.app.state, "auth_indexes_ready", False):
+    if not getattr(request.state, "read_only_session", False) and not getattr(request.app.state, "auth_indexes_ready", False):
         await store.ensure_indexes()  # idempotent; the unique google_sub index makes account creation race-safe
         request.app.state.auth_indexes_ready = True
     return store
@@ -90,7 +90,14 @@ async def get_optional_user(request: Request, store: Store, now: Now) -> User | 
     token = request.cookies.get(SESSION_COOKIE)
     if not token or store is None:
         return None
+    if getattr(request.state, "read_only_session", False):
+        return await store.session_user(token, now, touch=False)
     return await store.session_user(token, now)
+
+
+def read_only_session(request: Request) -> None:
+    """Authenticate without index initialization or session timestamp writes."""
+    request.state.read_only_session = True
 
 
 async def get_current_user(user: Annotated[User | None, Depends(get_optional_user)]) -> User:
