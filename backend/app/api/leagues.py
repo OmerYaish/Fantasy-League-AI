@@ -20,6 +20,7 @@ from app.api.teams import Repo, current_season
 from app.core.database import DatabaseNotConfiguredError
 from app.repositories.leagues import CODE_ALPHABET, CODE_LENGTH, LeagueError, LeagueStore, object_id
 from app.services.league_standings import standings
+from app.services.league_squads import member_squad
 
 log = logging.getLogger(__name__)
 ERRORS = {
@@ -37,6 +38,10 @@ ERRORS = {
     "league_unavailable": (503, "נתוני הליגות אינם זמינים כרגע. נסו שוב מאוחר יותר."),
     "standings_unavailable": (503, "לא ניתן לאמת כרגע את נתוני הטבלה."),
     "round_not_found": (404, "המחזור אינו קיים בעונת הליגה."),
+    "member_not_found": (404, "המשתתף או החברות שלו בליגה אינם זמינים."),
+    "round_unlocked": (423, "הרכבי המחזור אינם זמינים לצפייה לפני הנעילה."),
+    "squad_not_entered": (404, "לא נשמרה קבוצה זכאית למחזור זה."),
+    "squad_unavailable": (503, "לא ניתן לאמת כרגע את ההרכב השמור למחזור."),
 }
 
 
@@ -177,6 +182,13 @@ async def overall_standings(league_id: str, user: CurrentUser, store: Leagues, n
 @router.get("/leagues/{league_id}/rounds/{round_id}/standings")
 async def round_standings(league_id: str, round_id: int, user: CurrentUser, store: Leagues, now: Now) -> JSONResponse:
     return JSONResponse(await standings(store, object_id(league_id), user.key, now, round_id))
+
+
+@router.get("/leagues/{league_id}/members/{member_id}/rounds/{round_id}/squad")
+async def historical_squad(league_id: str, member_id: str, round_id: int, season_id: int,
+                           user: CurrentUser, store: Leagues, now: Now) -> JSONResponse:
+    return JSONResponse(await member_squad(store, object_id(league_id), user.key, object_id(member_id),
+                                          season_id, round_id, now))
 
 
 @router.delete("/leagues/{league_id}/members/me", status_code=204)

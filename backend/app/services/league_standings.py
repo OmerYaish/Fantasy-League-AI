@@ -28,7 +28,8 @@ RESULT_FIELDS = {key: 1 for key in ("user_id", "team_id", "season_id", "round_id
                                    "entry", "revision", "computed_at")}
 
 
-def _result_points(result: dict[str, Any], team_id: Any, locked: LockedSquad) -> tuple[str, int | None]:
+def result_points(result: dict[str, Any], team_id: Any, locked: LockedSquad) -> tuple[str, int | None]:
+    """Validate a stored result against its eligible round entry without recalculating points."""
     entry = result.get("entry") or {}
     if (result.get("team_id") != team_id or entry.get("round_id") != locked.entry_round_id
             or entry.get("version") != locked.team_version or entry.get("squad_hash") != canonical_sha256(locked.squad)):
@@ -171,7 +172,7 @@ def _round_value(round_id: int, m: MatchdayTimes | None, locked: LockedSquad | N
             log.warning("league result ignored: no eligible squad for its round")
         return "not_entered", None
     if result is not None:
-        return _result_points(result, team_doc["_id"], locked)
+        return result_points(result, team_doc["_id"], locked)
     if m.completed_at is not None or round_id in published:
         return "awaiting_score", None
     return "in_progress", None
