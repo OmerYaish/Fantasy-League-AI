@@ -9,21 +9,12 @@ export function LockIcon({ className = "h-3.5 w-3.5" }: { className?: string }) 
   );
 }
 
-export function GlobeIcon({ className = "h-3.5 w-3.5" }: { className?: string }) {
-  return (
-    <svg viewBox="0 0 20 20" aria-hidden className={className} fill="none" stroke="currentColor" strokeWidth="1.8">
-      <circle cx="10" cy="10" r="7" />
-      <path d="M3 10h14M10 3c2 2.2 2.8 4.5 2.8 7S12 14.8 10 17M10 3C8 5.2 7.2 7.5 7.2 10S8 14.8 10 17" />
-    </svg>
-  );
-}
-
 export default function LeagueTypeBadge({ type }: { type: LeagueType }) {
   return (
     <span
-      className={`tag ${type === "private" ? "text-snow-dim" : "text-snow"}`}
+      className="tag text-snow-dim"
     >
-      {type === "private" ? <LockIcon /> : <GlobeIcon />}
+      <LockIcon />
       {LEAGUE_TYPE_LABEL[type]}
     </span>
   );

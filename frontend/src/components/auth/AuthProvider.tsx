@@ -1,6 +1,6 @@
 "use client";
 
-import { createContext, useCallback, useContext, useEffect, useMemo, useState } from "react";
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 
 import { fetchSession, signOut, type AuthState } from "@/lib/auth";
 
@@ -15,22 +15,31 @@ const AuthContext = createContext<AuthContextValue | null>(null);
 /** Loads the signed-in user once per page load; pages stay fully usable for guests. */
 export default function AuthProvider({ children }: { children: React.ReactNode }) {
   const [state, setState] = useState<AuthState>({ status: "loading" });
+  const pending = useRef<AbortController | null>(null);
 
   const refresh = useCallback(async () => {
-    setState(await fetchSession());
+    pending.current?.abort();
+    const controller = new AbortController();
+    pending.current = controller;
+    const next = await fetchSession(fetch, controller.signal);
+    if (!controller.signal.aborted) setState(next);
   }, []);
 
   useEffect(() => {
     const controller = new AbortController();
+    pending.current = controller;
     fetchSession(fetch, controller.signal).then((next) => {
       if (!controller.signal.aborted) setState(next);
     });
-    return () => controller.abort();
+    return () => pending.current?.abort();
   }, []);
 
   const logout = useCallback(async () => {
     const ok = await signOut();
-    if (ok) setState({ status: "guest" });
+    if (ok) {
+      pending.current?.abort();
+      setState({ status: "guest" });
+    }
     return ok;
   }, []);
 

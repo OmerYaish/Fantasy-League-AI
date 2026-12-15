@@ -16,10 +16,10 @@ from uuid import uuid4
 import httpx
 from authlib.oauth2.rfc7636 import create_s256_code_challenge
 from bson import ObjectId
-from fastapi import FastAPI, HTTPException, Request
+from fastapi import Body, FastAPI, HTTPException, Request
 from fastapi.responses import HTMLResponse, RedirectResponse
 
-from app.api.auth import NO_STORE, get_oidc, get_settings
+from app.api.auth import NO_STORE, CurrentUser, SameOrigin, get_oidc, get_settings
 from app.auth.oidc import JWKS_URI, TOKEN_ENDPOINT, GoogleOIDC
 from app.core.canonical import canonical_sha256
 from app.core.config import Settings
@@ -178,3 +178,13 @@ async def fixture_authorize(request: Request, account: str, state: str, nonce: s
     code = secrets.token_urlsafe(32)
     provider.codes[code] = {"account": account, "nonce": nonce, "challenge": code_challenge}
     return RedirectResponse("/api/auth/google/callback?" + urlencode({"state": state, "code": code}), 303, headers=NO_STORE)
+
+
+@app.post("/api/review/correction")
+async def fixture_correction(request: Request, user: CurrentUser, _: SameOrigin, total: int = Body(embed=True)):
+    """Simulate a stored-result correction in the in-memory fixture, never run a scoring job."""
+    for doc in request.app.state.db["matchday_results"].docs:
+        if doc["user_id"] == user.key and doc["round_id"] == LEAGUE[0]:
+            doc.update(total=total, revision=doc["revision"] + 1)
+            return {"updated": True}
+    raise HTTPException(404)

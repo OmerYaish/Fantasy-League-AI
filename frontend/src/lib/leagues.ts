@@ -1,48 +1,10 @@
 // Shared league form validation and Hebrew presentation helpers.
 
-export type LeagueType = "private" | "public";
+export type LeagueType = "private";
 
 export const LEAGUE_TYPE_LABEL: Record<LeagueType, string> = {
   private: "ליגה פרטית",
-  public: "ליגה ציבורית",
 };
-
-export const LEAGUE_TYPE_HINT: Record<LeagueType, string> = {
-  private: "הצטרפות באמצעות קוד הזמנה בלבד",
-  public: "פתוחה לכל משתמשי המשחק",
-};
-
-export interface League {
-  id: string;
-  name: string;
-  description: string | null;
-  type: LeagueType;
-  participant_count: number;
-}
-
-/** The signed-in user's membership in a league, as the future API will report it. */
-export interface LeagueMembership {
-  league: League;
-  team_name: string;
-  rank: number | null; // null until the league has standings
-}
-
-export interface StandingEntry {
-  team_id: string;
-  team_name: string;
-  manager_name: string | null;
-  total_points: number | null;
-  round_points: Record<number, number | null>; // Sport5 round id -> points in that matchday
-  is_current_user: boolean; // false when the user's identity is not known
-}
-
-export interface LeagueStandings {
-  league_id: string;
-  entries: StandingEntry[];
-}
-
-/** Where league data would come from. Without accounts and persistence it is unavailable. */
-export type LeagueDataState<T> = { status: "unavailable"; reason: string } | { status: "ready"; data: T };
 
 // ---- Create-league form ---------------------------------------------------------------------
 
@@ -69,7 +31,7 @@ export function normalizeText(value: string): string {
   return value.replace(/\s+/g, " ").trim();
 }
 
-/** Length as the user sees it (code points, so emoji and combined letters are not double-counted). */
+/** Unicode code points, matching the backend's length limits. */
 export const visibleLength = (value: string) => [...value].length;
 
 export function validateLeagueDraft(draft: LeagueDraft): DraftErrors {
@@ -107,62 +69,10 @@ export function validateInviteCode(value: string): string | null {
   return null;
 }
 
-// ---- Standings ------------------------------------------------------------------------------
-
-export type StandingsView = { kind: "overall" } | { kind: "round"; roundId: number };
-
-export interface RankedEntry {
-  position: number | null; // shared by ties (1, 2, 2, 4); null without points
-  tied: boolean;
-  points: number | null;
-  entry: StandingEntry;
-}
-
-export function pointsFor(entry: StandingEntry, view: StandingsView): number | null {
-  return view.kind === "overall" ? entry.total_points : (entry.round_points[view.roundId] ?? null);
-}
-
-/** Highest points first; teams without points last and unranked. Never fills in a missing score. */
-export function rankStandings(entries: StandingEntry[], view: StandingsView): RankedEntry[] {
-  const rows = entries.map((entry) => ({ entry, points: pointsFor(entry, view) }));
-  rows.sort((a, b) => {
-    if (a.points === null || b.points === null) return a.points === null ? (b.points === null ? 0 : 1) : -1;
-    return b.points - a.points;
-  });
-  return rows.map((row) => {
-    if (row.points === null) return { ...row, position: null, tied: false };
-    const first = rows.findIndex((r) => r.points === row.points);
-    const tied = rows.filter((r) => r.points === row.points).length > 1;
-    return { ...row, position: first + 1, tied };
-  });
-}
-
-export type StandingsStatus = "unavailable" | "empty" | "ready";
-
-export function standingsStatus(state: LeagueDataState<LeagueStandings>): StandingsStatus {
-  if (state.status === "unavailable") return "unavailable";
-  return state.data.entries.length ? "ready" : "empty";
-}
-
 // ---- Hebrew wording (numbers stay in reading order inside RTL text) ------------------------
 
 export function participantsLabel(count: number): string {
   if (count === 0) return "אין משתתפים";
   if (count === 1) return "משתתף אחד";
   return `${count} משתתפים`;
-}
-
-/** "מקום 3 מתוך 12": words keep the meaning unambiguous in RTL, unlike a bare "3 / 12". */
-export function positionLabel(rank: number | null, total: number): string {
-  if (rank === null) return "טרם דורג";
-  return `מקום ${rank} מתוך ${total}`;
-}
-
-/**
- * "3", or "=3" for a shared position. In RTL text a leading "=" would be drawn after the digits
- * ("3="), so callers render this inside a dir="ltr" element.
- */
-export function positionText(row: RankedEntry): string {
-  if (row.position === null) return "—";
-  return row.tied ? `=${row.position}` : String(row.position);
 }

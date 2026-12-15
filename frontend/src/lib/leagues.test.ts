@@ -6,13 +6,8 @@ import {
   normalizeInviteCode,
   normalizeText,
   participantsLabel,
-  positionLabel,
-  positionText,
-  rankStandings,
-  standingsStatus,
   validateInviteCode,
   validateLeagueDraft,
-  type StandingEntry,
 } from "./leagues";
 
 const draft = (name: string, description = "") => ({ ...EMPTY_DRAFT, name, description });
@@ -58,39 +53,8 @@ describe("invitation code input", () => {
   });
 });
 
-describe("empty states", () => {
-  it("keeps unavailable and empty standings distinct", () => {
-    expect(standingsStatus({ status: "unavailable", reason: "unavailable" })).toBe("unavailable");
-    expect(standingsStatus({ status: "ready", data: { league_id: "x", entries: [] } })).toBe("empty");
-  });
-});
-
-describe("standings", () => {
-  const entry = (id: string, total: number | null, round: Record<number, number | null> = {}, you = false): StandingEntry => ({
-    team_id: id, team_name: id, manager_name: null, total_points: total, round_points: round, is_current_user: you,
-  });
-  const entries = [entry("a", 50, { 5: 10 }), entry("b", 70, { 5: 4 }), entry("c", 50, { 5: 10 }), entry("d", null, {}), entry("e", 20, { 5: null })];
-
-  it("ranks by total with shared positions for ties and unranked teams last", () => {
-    const rows = rankStandings(entries, { kind: "overall" });
-    expect(rows.map((r) => [r.entry.team_id, r.position, r.tied])).toEqual([
-      ["b", 1, false], ["a", 2, true], ["c", 2, true], ["e", 4, false], ["d", null, false],
-    ]);
-    expect(rows.map(positionText)).toEqual(["1", "=2", "=2", "4", "—"]);
-  });
-
-  it("ranks a matchday by its own points and never treats a missing score as zero", () => {
-    const rows = rankStandings(entries, { kind: "round", roundId: 5 });
-    expect(rows.map((r) => [r.entry.team_id, r.points, r.position])).toEqual([
-      ["a", 10, 1], ["c", 10, 1], ["b", 4, 3], ["d", null, null], ["e", null, null],
-    ]);
-  });
-});
-
 describe("Hebrew wording", () => {
   it("spells participant counts and positions in words that read correctly in RTL", () => {
     expect([0, 1, 2, 12].map(participantsLabel)).toEqual(["אין משתתפים", "משתתף אחד", "2 משתתפים", "12 משתתפים"]);
-    expect(positionLabel(3, 12)).toBe("מקום 3 מתוך 12");
-    expect(positionLabel(null, 12)).toBe("טרם דורג");
   });
 });

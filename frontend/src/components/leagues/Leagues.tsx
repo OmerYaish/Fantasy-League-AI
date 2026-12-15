@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 
 import { useAuth } from "@/components/auth/AuthProvider";
 import { loginPageHref } from "@/lib/auth";
@@ -10,8 +10,8 @@ import { useLeagueInvitation } from "@/lib/useLeagueInvitation";
 import CreateLeagueForm from "./CreateLeagueForm";
 import JoinLeagueForm from "./JoinLeagueForm";
 import LeagueCard from "./LeagueCard";
+import LeagueDetails from "./LeagueDetails";
 import LeagueErrorNotice from "./LeagueErrorNotice";
-import LeagueInvitation from "./LeagueInvitation";
 
 type MyLeagues = { leagues: PrivateLeague[]; season_id: number };
 type ListState = { data: MyLeagues; error?: never } | { error: LeagueApiError; data?: never };
@@ -24,6 +24,19 @@ function LeagueWorkspace({ pendingCode, remember, clearInvitation, onExpired }: 
   const [mode, setMode] = useState<"create" | "join" | null>(null);
   const [selected, setSelected] = useState<PrivateLeague | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  const exit = useCallback((message: string) => {
+    setSelected(null);
+    setResult(null);
+    setAttempt((n) => n + 1);
+    setNotice(message);
+  }, []);
+  const changed = useCallback(() => setAttempt((n) => n + 1), []);
+  const expired = useCallback(() => {
+    setSelected(null);
+    setResult(null);
+    setMode(null);
+    onExpired();
+  }, [onExpired]);
   useEffect(() => {
     const controller = new AbortController();
     leaguesApi.mine(controller.signal).then(
@@ -32,11 +45,11 @@ function LeagueWorkspace({ pendingCode, remember, clearInvitation, onExpired }: 
         if (controller.signal.aborted) return;
         const failure = error instanceof LeagueApiError ? error : new LeagueApiError("לא ניתן לטעון ליגות.", null);
         setResult({ error: failure });
-        if (failure.status === 401) onExpired();
+        if (failure.status === 401) expired();
       },
     );
     return () => controller.abort();
-  }, [attempt, onExpired]);
+  }, [attempt, expired]);
   const done = (league: PrivateLeague, joining: boolean, code?: string) => {
     setResult((old) => old?.data ? { data: { ...old.data, leagues: [...old.data.leagues.filter((item) => item.id !== league.id), league] } } : old);
     setAttempt((n) => n + 1);
@@ -60,8 +73,8 @@ function LeagueWorkspace({ pendingCode, remember, clearInvitation, onExpired }: 
         <button type="button" aria-pressed={mode === "create"} className="btn btn-primary flex-1 sm:flex-none" onClick={() => setMode("create")}>יצירת ליגה</button>
         <button type="button" aria-pressed={mode === "join"} className="btn btn-ghost flex-1 sm:flex-none" onClick={() => setMode("join")}>הצטרפות לליגה</button>
       </div>
-      {mode === "create" && <CreateLeagueForm onCreated={(league) => done(league, false)} onClose={() => setMode(null)} onExpired={onExpired} />}
-      {mode === "join" && <JoinLeagueForm initialCode={pendingCode} remember={remember} onJoined={(league, code) => done(league, true, code)} onClose={() => setMode(null)} onExpired={onExpired} />}
+      {mode === "create" && <CreateLeagueForm onCreated={(league) => done(league, false)} onClose={() => setMode(null)} onExpired={expired} />}
+      {mode === "join" && <JoinLeagueForm initialCode={pendingCode} remember={remember} onJoined={(league, code) => done(league, true, code)} onClose={() => setMode(null)} onExpired={expired} />}
       <section aria-labelledby="my-leagues-title" className="space-y-3">
         <h2 id="my-leagues-title" className="text-xl font-extrabold">הליגות שלי</h2>
         {result === null ? <div className="skeleton h-32" aria-busy="true" aria-label="טוען ליגות" /> : result.error ? (
@@ -72,10 +85,8 @@ function LeagueWorkspace({ pendingCode, remember, clearInvitation, onExpired }: 
           </div>
         ) : <p className="sheet p-5 text-ink-300">עדיין אין לכם ליגות. צרו ליגה פרטית או הצטרפו באמצעות הזמנה.</p>}
       </section>
-      {selected && <section aria-label={`ליגה: ${selected.name}`} className="space-y-3">
-        <h2 className="display break-words text-2xl">{selected.name}</h2>
-        <LeagueInvitation key={selected.id} league={selected} />
-      </section>}
+      {selected && <LeagueDetails key={selected.id} leagueId={selected.id} seasonId={selected.season_id}
+        onChanged={changed} onExit={exit} onExpired={expired} onClose={() => setSelected(null)} />}
     </div>
   );
 }
@@ -83,6 +94,29 @@ function LeagueWorkspace({ pendingCode, remember, clearInvitation, onExpired }: 
 export default function Leagues() {
   const { state, refresh } = useAuth();
   const invitation = useLeagueInvitation();
+  const [checkingSession, setCheckingSession] = useState(false);
+  useEffect(() => {
+    let active = true;
+    let checking = false;
+    const check = async () => {
+      if (checking || document.visibilityState === "hidden") return;
+      checking = true;
+      setCheckingSession(true);
+      try {
+        await refresh();
+      } finally {
+        checking = false;
+        if (active) setCheckingSession(false);
+      }
+    };
+    window.addEventListener("focus", check);
+    document.addEventListener("visibilitychange", check);
+    return () => {
+      active = false;
+      window.removeEventListener("focus", check);
+      document.removeEventListener("visibilitychange", check);
+    };
+  }, [refresh]);
   return (
     <section className="space-y-5">
       <header>
@@ -90,6 +124,8 @@ export default function Leagues() {
         <p className="mt-2 text-sm text-ink-300">ליגות פרטיות לחברים. הקבוצה שלכם משותפת לכל הליגות בעונה.</p>
       </header>
       {invitation.error && <p role="alert" className="notice notice-error">{invitation.error}</p>}
+      {checkingSession && <p role="status" className="text-sm text-ink-300">בודקים את ההתחברות…</p>}
+      <div hidden={checkingSession} inert={checkingSession}>
       {state.status === "authenticated" ? (
         <LeagueWorkspace key={state.user.id} pendingCode={invitation.code} remember={invitation.remember} clearInvitation={invitation.clear} onExpired={refresh} />
       ) : state.status === "loading" ? <div className="skeleton h-32" aria-busy="true" aria-label="בודקים התחברות" /> : state.status === "error" ? (
@@ -104,6 +140,7 @@ export default function Leagues() {
           <a href={loginPageHref("/leagues")} className="btn btn-primary">התחברות עם Google</a>
         </div>
       )}
+      </div>
     </section>
   );
 }

@@ -53,4 +53,31 @@ describe("private league HTTP client", () => {
     const api = leagueClient(vi.fn().mockRejectedValue(error));
     await expect(api.mine(controller.signal)).rejects.toBe(error);
   });
+
+  it("reads details and server-ranked standings without any mutation requests", async () => {
+    const fetch = vi.fn().mockImplementation(() => Promise.resolve(Response.json({ entries: [] })));
+    const api = leagueClient(fetch);
+    await api.details("league-id");
+    await api.standings("league-id");
+    await api.standings("league-id", 802);
+    expect(fetch.mock.calls.map(([url]) => url)).toEqual([
+      "/api/leagues/league-id", "/api/leagues/league-id/standings", "/api/leagues/league-id/rounds/802/standings",
+    ]);
+    for (const [, init] of fetch.mock.calls) {
+      expect(init.method).toBeUndefined();
+      expect(init.cache).toBe("no-store");
+      expect(init.credentials).toBe("same-origin");
+    }
+  });
+
+  it("removes by membership id and handles empty successful leave/remove responses", async () => {
+    const fetch = vi.fn().mockImplementation(() => Promise.resolve(new Response(null, { status: 204 })));
+    const api = leagueClient(fetch);
+    await expect(api.remove("league-id", "membership-id")).resolves.toBeUndefined();
+    await expect(api.leave("league-id")).resolves.toBeUndefined();
+    expect(fetch.mock.calls.map(([url, init]) => [url, init.method, init.body])).toEqual([
+      ["/api/leagues/league-id/members/membership-id", "DELETE", undefined],
+      ["/api/leagues/league-id/members/me", "DELETE", undefined],
+    ]);
+  });
 });
