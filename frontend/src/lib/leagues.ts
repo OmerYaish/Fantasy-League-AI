@@ -1,5 +1,4 @@
-// League models and pure helpers. There is no league backend yet: these types describe the data a
-// future API is expected to return, and nothing here invents leagues, members, codes or points.
+// Shared league form validation and Hebrew presentation helpers.
 
 export type LeagueType = "private" | "public";
 
@@ -91,22 +90,20 @@ export function validateLeagueDraft(draft: LeagueDraft): DraftErrors {
 export const isDraftValid = (draft: LeagueDraft) => Object.keys(validateLeagueDraft(draft)).length === 0;
 
 // ---- Join-league form -----------------------------------------------------------------------
-// The invitation-code format is not defined yet (no backend). This only checks a plausible shape:
-// Latin letters and digits; spaces and hyphens are ignored, letters are upper-cased.
-
-export const CODE_MIN = 6;
+// Matches the backend's 60-bit, unambiguous invitation codes.
+export const CODE_MIN = 12;
 export const CODE_MAX = 12;
 
 export function normalizeInviteCode(value: string): string {
   return value.replace(/[\s-]+/g, "").toUpperCase();
 }
 
-/** A Hebrew error, or null when the code has a plausible shape (which says nothing about whether it exists). */
+/** Format validation only; the server decides whether the invitation grants membership. */
 export function validateInviteCode(value: string): string | null {
   const code = normalizeInviteCode(value);
   if (!code) return "יש להזין קוד הזמנה.";
-  if (!/^[A-Z0-9]+$/.test(code)) return "קוד ההזמנה יכול לכלול אותיות באנגלית וספרות בלבד.";
-  if (code.length < CODE_MIN || code.length > CODE_MAX) return `קוד ההזמנה צריך לכלול בין ${CODE_MIN} ל־${CODE_MAX} תווים.`;
+  if (!/^[0123456789ABCDEFGHJKMNPQRSTVWXYZ]+$/.test(code)) return "קוד ההזמנה מכיל תווים שאינם נתמכים.";
+  if (code.length !== CODE_MAX) return "קוד ההזמנה צריך לכלול 12 תווים.";
   return null;
 }
 

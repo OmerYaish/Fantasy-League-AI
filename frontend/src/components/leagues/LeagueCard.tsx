@@ -1,36 +1,18 @@
-﻿import { participantsLabel, positionLabel, type LeagueMembership } from "@/lib/leagues";
+import { participantsLabel } from "@/lib/leagues";
+import type { PrivateLeague } from "@/lib/leaguesSource";
 
 import LeagueTypeBadge from "./LeagueTypeBadge";
 
-/** One of the user's leagues. Rendered only from real membership data (none exists yet). */
-export default function LeagueCard({ membership, onOpen }: { membership: LeagueMembership; onOpen: () => void }) {
-  const { league, rank, team_name } = membership;
+export default function LeagueCard({ league, onOpen }: { league: PrivateLeague; onOpen: () => void }) {
   return (
-    <article className="sheet lift rounded-md p-4">
-      <div className="flex items-start justify-between gap-3">
-        <div className="min-w-0">
-          <h3 className="display truncate text-lg">{league.name}</h3>
-          <p className="mt-1 truncate text-sm text-ink-300">{team_name}</p>
-        </div>
+    <article className="sheet flex min-w-0 flex-col gap-3 rounded-md p-4">
+      <div className="flex flex-wrap items-start justify-between gap-2">
+        <h3 className="display min-w-0 break-words text-lg [overflow-wrap:anywhere]">{league.name}</h3>
         <LeagueTypeBadge type={league.type} />
       </div>
-      <dl className="mt-4 grid grid-cols-2 gap-px overflow-hidden rounded-md border border-ink-700 bg-ink-700 text-sm">
-        <div className="bg-ink-900 p-2.5">
-          <dt className="text-xs font-semibold text-ink-300">משתתפים</dt>
-          <dd className="font-bold">{participantsLabel(league.participant_count)}</dd>
-        </div>
-        <div className="bg-ink-900 p-2.5">
-          <dt className="text-xs font-semibold text-ink-300">המיקום שלך</dt>
-          <dd className="font-bold">{positionLabel(rank, league.participant_count)}</dd>
-        </div>
-      </dl>
-      <button
-        type="button"
-        onClick={onOpen}
-        className="btn btn-primary mt-4 w-full"
-      >
-        צפייה בטבלה
-      </button>
+      {league.description && <p className="break-words text-sm text-ink-300 [overflow-wrap:anywhere]">{league.description}</p>}
+      <p className="text-sm text-ink-300">{participantsLabel(league.participant_count)}{league.is_admin && " · בניהולך"}</p>
+      <button type="button" className="btn btn-primary mt-auto w-full" onClick={onOpen}>פתיחת הליגה</button>
     </article>
   );
 }

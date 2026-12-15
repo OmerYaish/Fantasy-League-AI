@@ -2,85 +2,56 @@
 
 import { useId, useState } from "react";
 
-import Icon from "@/components/ui/Icon";
-import { CODE_MAX, CODE_MIN, normalizeInviteCode, validateInviteCode } from "@/lib/leagues";
+import { normalizeInviteCode, validateInviteCode } from "@/lib/leagues";
+import { leaguesApi, type PrivateLeague } from "@/lib/leaguesSource";
+import { useLeagueRequest } from "@/lib/useLeagueRequest";
 
-type Result = { kind: "error"; message: string } | { kind: "format-ok"; code: string } | null;
+import LeagueErrorNotice from "./LeagueErrorNotice";
 
-/**
- * Invitation-code entry. Only the shape of the input is checked locally: no code is looked up,
- * and no membership is created, because leagues are not stored anywhere yet.
- */
-export default function JoinLeagueForm({ onClose }: { onClose: () => void }) {
-  const [value, setValue] = useState("");
-  const [result, setResult] = useState<Result>(null);
-  const ids = { input: useId(), message: useId(), help: useId() };
-
-  const submit = (e: React.FormEvent) => {
-    e.preventDefault();
+export default function JoinLeagueForm({ initialCode, remember, onJoined, onClose, onExpired }: {
+  initialCode: string | null; remember: (code: string) => string;
+  onJoined: (league: PrivateLeague, code: string) => void; onClose: () => void; onExpired: () => void;
+}) {
+  const [value, setValue] = useState(initialCode ?? "");
+  const [validation, setValidation] = useState<string | null>(null);
+  const [storageError, setStorageError] = useState(false);
+  const request = useLeagueRequest(onExpired);
+  const id = useId();
+  const submit = (event: React.FormEvent) => {
+    event.preventDefault();
     const error = validateInviteCode(value);
-    setResult(error ? { kind: "error", message: error } : { kind: "format-ok", code: normalizeInviteCode(value) });
+    setValidation(error);
+    if (error || request.busy) return;
+    try {
+      remember(value);
+      setStorageError(false);
+    } catch {
+      setStorageError(true);
+    }
+    const code = normalizeInviteCode(value);
+    void request.run((signal) => leaguesApi.join(code, signal), ({ league }) => onJoined(league, code));
   };
-
   return (
-    <form onSubmit={submit} noValidate className="sheet anim-fade space-y-4 p-4 sm:p-5" aria-labelledby="join-league-title">
+    <form onSubmit={submit} noValidate aria-labelledby="join-league-title" className="sheet space-y-4 p-4 sm:p-5">
       <div className="flex items-start justify-between gap-3">
         <div>
           <h2 id="join-league-title" className="display text-xl">הצטרפות לליגה</h2>
-          <p className="mt-1 text-sm text-ink-300">הזינו את קוד ההזמנה שקיבלתם ממנהל הליגה.</p>
+          <p className="mt-1 text-sm text-ink-300">ההצטרפות מתבצעת רק לאחר אישור שלכם.</p>
         </div>
-        <button type="button" onClick={onClose} className="btn btn-ghost min-h-9 px-3 py-1 text-sm">
-          <Icon name="close" className="h-4 w-4" />
-          סגירה
-        </button>
+        <button type="button" className="btn btn-ghost" onClick={onClose} disabled={request.busy}>סגירה</button>
       </div>
-
       <div>
-        <label htmlFor={ids.input} className="mb-1.5 block text-sm font-bold">
-          קוד הזמנה
-        </label>
-        <input
-          id={ids.input}
-          value={value}
-          onChange={(e) => {
-            setValue(e.target.value);
-            setResult(null);
-          }}
-          dir="ltr"
-          inputMode="text"
-          autoCapitalize="characters"
-          autoComplete="off"
-          spellCheck={false}
-          maxLength={32}
-          placeholder="ABC123"
-          aria-invalid={result?.kind === "error"}
-          aria-describedby={`${ids.help}${result ? ` ${ids.message}` : ""}`}
-          className={`field num min-h-14 text-center text-2xl font-bold uppercase tracking-[0.3em] placeholder:tracking-[0.3em] ${result?.kind === "error" ? "border-foul" : ""}`}
-        />
-        <p id={ids.help} className="mt-1.5 text-xs text-ink-400">
-          אותיות באנגלית וספרות, <span className="tabular-nums">{CODE_MIN}</span>–<span className="tabular-nums">{CODE_MAX}</span> תווים. רווחים ומקפים אינם נחשבים.
-        </p>
+        <label htmlFor={id} className="mb-1 block text-sm font-bold">קוד הזמנה</label>
+        <input id={id} value={value} onChange={(e) => { setValue(e.target.value); setValidation(null); }} disabled={request.busy}
+          dir="ltr" autoComplete="off" autoCapitalize="characters" spellCheck={false} maxLength={100}
+          className="field num min-h-12 text-center text-lg font-bold uppercase tracking-widest" placeholder="AB12CD34EF56"
+          aria-invalid={Boolean(validation)} aria-describedby={`${id}-help${validation ? ` ${id}-error` : ""}`} />
+        <p id={`${id}-help`} className="mt-1 text-xs text-ink-300">12 תווים. רווחים ומקפים אינם נחשבים; האותיות I, L, O, U אינן בשימוש.</p>
+        {validation && <p id={`${id}-error`} role="alert" className="mt-1 text-sm text-foul">{validation}</p>}
       </div>
-
-      {result?.kind === "error" && (
-        <p id={ids.message} role="alert" className="notice notice-error font-semibold">
-          {result.message}
-        </p>
-      )}
-      {result?.kind === "format-ok" && (
-        <div id={ids.message} role="status" className="notice notice-warn block">
-          <p className="font-bold">
-            הקלט תקין מבחינת הפורמט: <span dir="ltr" className="num tracking-widest">{result.code}</span>
-          </p>
-          <p className="mt-1 text-xs opacity-85">
-            הקוד לא נבדק ולא בוצעה הצטרפות. אימות קודים והצטרפות לליגות יתאפשרו לאחר הוספת חשבונות משתמש ושמירת ליגות בשרת.
-          </p>
-        </div>
-      )}
-
-      <button type="submit" className="btn btn-primary w-full">
-        בדיקת הקלט
-      </button>
+      {storageError && <p role="alert" className="notice notice-warn">לא ניתן לשמור את ההזמנה בדפדפן. לפני מעבר לבניית קבוצה, העתיקו את הקוד כדי להזין אותו שוב.</p>}
+      <LeagueErrorNotice error={request.error} />
+      <button type="submit" disabled={request.busy} className="btn btn-primary w-full">{request.busy ? "מצטרפים…" : request.error ? "ניסיון הצטרפות נוסף" : "אישור הצטרפות"}</button>
     </form>
   );
 }

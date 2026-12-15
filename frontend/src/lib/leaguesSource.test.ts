@@ -1,0 +1,56 @@
+import { describe, expect, it, vi } from "vitest";
+
+import { LeagueApiError, leagueClient } from "./leaguesSource";
+
+describe("private league HTTP client", () => {
+  it("uses authenticated no-store reads and never sends an owner id", async () => {
+    const fetch = vi.fn().mockResolvedValue(Response.json({ season_id: 77, leagues: [] }));
+    const controller = new AbortController();
+    expect(await leagueClient(fetch).mine(controller.signal)).toEqual({ season_id: 77, leagues: [] });
+    expect(fetch).toHaveBeenCalledWith("/api/me/leagues", { credentials: "same-origin", cache: "no-store", signal: controller.signal });
+  });
+
+  it("normalizes creation and reuses the caller's idempotency key on retry", async () => {
+    const fetch = vi.fn().mockRejectedValueOnce(new TypeError("disconnected")).mockResolvedValue(Response.json({ league: { id: "created" } }));
+    const api = leagueClient(fetch);
+    await expect(api.create("  ליגת  חברים ", " ", "stable-key")).rejects.toMatchObject({ status: null });
+    await expect(api.create("  ליגת  חברים ", " ", "stable-key")).resolves.toEqual({ league: { id: "created" } });
+    for (const [path, init] of fetch.mock.calls) {
+      expect(path).toBe("/api/leagues");
+      expect(init.headers["Idempotency-Key"]).toBe("stable-key");
+      expect(JSON.parse(init.body)).toEqual({ name: "ליגת חברים", description: null });
+    }
+  });
+
+  it("only sends normalized invitation codes on an explicit join call", async () => {
+    const fetch = vi.fn().mockResolvedValue(Response.json({ league: { id: "joined" } }));
+    const api = leagueClient(fetch);
+    expect(fetch).not.toHaveBeenCalled();
+    await api.join(" ab12-cd34 ef56 ");
+    expect(fetch.mock.calls[0][0]).toBe("/api/leagues/join");
+    expect(JSON.parse(fetch.mock.calls[0][1].body)).toEqual({ code: "AB12CD34EF56" });
+  });
+
+  it.each([
+    [409, { detail: { code: "team_required", message: "שמרו קבוצה" } }, "team_required", "שמרו קבוצה"],
+    [401, { detail: "Not authenticated" }, null, "יש להתחבר מחדש כדי להמשיך."],
+    [422, { detail: [{ msg: "invalid" }] }, null, "בדקו את הפרטים שהזנתם."],
+  ])("retains domain failures and safely handles framework errors (%s)", async (status, body, code, message) => {
+    const api = leagueClient(vi.fn().mockResolvedValue(Response.json(body, { status })));
+    await expect(api.join("AB12CD34EF56")).rejects.toMatchObject({ status, code, message });
+  });
+
+  it("handles non-JSON failures and malformed successful responses explicitly", async () => {
+    const api = leagueClient(vi.fn().mockResolvedValueOnce(new Response("<html>error</html>", { status: 503 })).mockResolvedValueOnce(new Response("broken")));
+    await expect(api.mine()).rejects.toBeInstanceOf(LeagueApiError);
+    await expect(api.mine()).rejects.toMatchObject({ message: "השרת החזיר תשובה לא תקינה. נסו שוב." });
+  });
+
+  it("preserves cancellation rather than reporting a new error for an old session", async () => {
+    const controller = new AbortController();
+    controller.abort();
+    const error = new DOMException("Aborted", "AbortError");
+    const api = leagueClient(vi.fn().mockRejectedValue(error));
+    await expect(api.mine(controller.signal)).rejects.toBe(error);
+  });
+});

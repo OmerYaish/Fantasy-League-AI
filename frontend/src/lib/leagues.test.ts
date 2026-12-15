@@ -14,7 +14,6 @@ import {
   validateLeagueDraft,
   type StandingEntry,
 } from "./leagues";
-import { fetchMyLeagues, fetchStandings } from "./leaguesSource";
 
 const draft = (name: string, description = "") => ({ ...EMPTY_DRAFT, name, description });
 
@@ -47,23 +46,21 @@ describe("invitation code input", () => {
   it("reports empty and malformed input", () => {
     expect(validateInviteCode("")).toBe("יש להזין קוד הזמנה.");
     expect(validateInviteCode("  - ")).toBe("יש להזין קוד הזמנה.");
-    expect(validateInviteCode("קוד123")).toBe("קוד ההזמנה יכול לכלול אותיות באנגלית וספרות בלבד.");
-    expect(validateInviteCode("ab12")).toBe("קוד ההזמנה צריך לכלול בין 6 ל־12 תווים.");
-    expect(validateInviteCode("A".repeat(13))).toBe("קוד ההזמנה צריך לכלול בין 6 ל־12 תווים.");
+    expect(validateInviteCode("קוד123")).toBe("קוד ההזמנה מכיל תווים שאינם נתמכים.");
+    expect(validateInviteCode("ab12")).toBe("קוד ההזמנה צריך לכלול 12 תווים.");
+    expect(validateInviteCode("A".repeat(13))).toBe("קוד ההזמנה צריך לכלול 12 תווים.");
+    for (const ambiguous of ["I", "L", "O", "U"]) expect(validateInviteCode(ambiguous.repeat(12))).not.toBeNull();
   });
 
   it("normalizes spaces, hyphens and case before checking the shape", () => {
     expect(normalizeInviteCode(" ab-12 cd ")).toBe("AB12CD");
-    expect(validateInviteCode(" ab-12 cd ")).toBeNull();
+    expect(validateInviteCode(" ab-12 cd-34 ef-56 ")).toBeNull();
   });
 });
 
 describe("empty states", () => {
-  it("reports leagues and standings as unavailable without inventing data", async () => {
-    const leagues = await fetchMyLeagues();
-    expect(leagues.status).toBe("unavailable");
-    const standings = await fetchStandings(null);
-    expect(standingsStatus(standings)).toBe("unavailable");
+  it("keeps unavailable and empty standings distinct", () => {
+    expect(standingsStatus({ status: "unavailable", reason: "unavailable" })).toBe("unavailable");
     expect(standingsStatus({ status: "ready", data: { league_id: "x", entries: [] } })).toBe("empty");
   });
 });

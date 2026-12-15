@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 
 import { useAuth } from "@/components/auth/AuthProvider";
+import LeagueInvitationBanner from "@/components/leagues/LeagueInvitationBanner";
 import AddPlayersPanel from "@/components/players/AddPlayersPanel";
 import Icon from "@/components/ui/Icon";
 import Modal from "@/components/ui/Modal";
@@ -425,6 +426,7 @@ export default function MyTeam() {
   return (
     <div className="grid gap-6">
       <div className="mx-auto w-full max-w-4xl space-y-4">
+        <LeagueInvitationBanner saved={mode === "member" && teamStatus === "ready" && version !== null} />
         <TeamHeader
           matchdayIndex={current?.index ?? null}
           totalMatchdays={season.total_rounds}
