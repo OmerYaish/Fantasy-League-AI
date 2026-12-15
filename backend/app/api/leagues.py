@@ -19,6 +19,7 @@ from app.api.auth import NO_STORE, CurrentUser, Now, SameOrigin, read_only_sessi
 from app.api.teams import Repo, current_season
 from app.core.database import DatabaseNotConfiguredError
 from app.repositories.leagues import CODE_ALPHABET, CODE_LENGTH, LeagueError, LeagueStore, object_id
+from app.services.league_standings import standings
 
 log = logging.getLogger(__name__)
 ERRORS = {
@@ -34,6 +35,8 @@ ERRORS = {
     "season_unavailable": (503, "לא ניתן לאמת כרגע את העונה הנוכחית."),
     "transactions_unavailable": (503, "מסד הנתונים אינו תומך כרגע בשינוי חברות בטוח."),
     "league_unavailable": (503, "נתוני הליגות אינם זמינים כרגע. נסו שוב מאוחר יותר."),
+    "standings_unavailable": (503, "לא ניתן לאמת כרגע את נתוני הטבלה."),
+    "round_not_found": (404, "המחזור אינו קיים בעונת הליגה."),
 }
 
 
@@ -164,6 +167,16 @@ async def league_details(league_id: str, user: CurrentUser, store: Leagues) -> J
         {"member_id": str(m["_id"]), "manager_name": users.get(m["user_id"], {}).get("display_name"),
          "team_name": teams.get(m["user_id"], {}).get("name"), "is_admin": m["user_id"] == league["owner_id"],
          "is_current_user": m["user_id"] == user.key} for m in members]})
+
+
+@router.get("/leagues/{league_id}/standings")
+async def overall_standings(league_id: str, user: CurrentUser, store: Leagues, now: Now) -> JSONResponse:
+    return JSONResponse(await standings(store, object_id(league_id), user.key, now))
+
+
+@router.get("/leagues/{league_id}/rounds/{round_id}/standings")
+async def round_standings(league_id: str, round_id: int, user: CurrentUser, store: Leagues, now: Now) -> JSONResponse:
+    return JSONResponse(await standings(store, object_id(league_id), user.key, now, round_id))
 
 
 @router.delete("/leagues/{league_id}/members/me", status_code=204)
