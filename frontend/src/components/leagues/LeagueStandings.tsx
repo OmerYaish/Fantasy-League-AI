@@ -29,7 +29,8 @@ function StandingsRead({ leagueId, seasonId, roundId, onExpired, onRevoked, chil
 }) {
   const load = useCallback(async (signal: AbortSignal) => {
     const data = await leaguesApi.standings(leagueId, roundId, signal);
-    if (!data || data.league_id !== leagueId || data.season_id !== seasonId || data.round_id !== roundId || !Array.isArray(data.entries)) {
+    if (!data || data.league_id !== leagueId || data.season_id !== seasonId || data.round_id !== roundId
+      || !Array.isArray(data.entries) || !Array.isArray(data.available_rounds)) {
       throw new LeagueApiError("לא ניתן לאמת את טבלת הליגה שהתבקשה.", null);
     }
     return data;
@@ -61,9 +62,9 @@ export default function LeagueStandings({ leagueId, seasonId, onExpired, onRevok
                 <select id={selectId} className="field min-h-11" value={roundId ?? ""} onChange={(e) => setRoundId(e.target.value === "" ? null : Number(e.target.value))}>
                   <option value="">טבלה כללית</option>
                   {rounds.map((round) => <option key={round.id} value={round.id}>{round.label}</option>)}
-                  {!knownRound && <option value={roundId ?? ""}>פרטי המחזור אינם זמינים</option>}
+                  {!knownRound && <option value={roundId ?? ""} disabled>פרטי המחזור אינם זמינים</option>}
                 </select>
-                {!rounds.length && <p className="mt-1 text-xs text-ink-300">רשימת המחזורים אינה זמינה כרגע.</p>}
+                {!rounds.length && <p className="mt-1 text-xs text-ink-300">אין כרגע מחזורים עם נעילה מאומתת להצגה.</p>}
               </div>
               {!overall.coverage_verified && <p className="notice notice-warn">לא ניתן לאמת את כיסוי הניקוד לעונה. סכומים חלקיים אינם מדורגים.</p>}
               {roundId === null ? <StandingsTable entries={overall.entries} roundId={null} memberActions={memberActions} /> : !knownRound ? (

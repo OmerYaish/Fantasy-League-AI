@@ -171,10 +171,11 @@ class StandingsTest(LeagueCase):
         indexes = {name: copy.deepcopy(c.indexes) for name, c in self.db._collections.items()}
         attempts = self.db.transaction_attempts
         self.db.reject_writes = True
-        for round_id in (None, R1, R4):
+        for round_id in (None, R1, R2):
             response = self.alice.get(self.url(round_id))
             self.assertEqual(response.status_code, 200, response.text)
             self.assertEqual(response.headers["cache-control"], "no-store")
+        self.assertEqual(self.alice.get(self.url(R4)).status_code, 423)
         self.assertEqual(before, {name: docs for name, docs in self.db.snapshot().items() if docs})
         self.assertEqual(indexes, {name: c.indexes for name, c in self.db._collections.items() if name in indexes})
         self.assertEqual(attempts, self.db.transaction_attempts)
@@ -201,7 +202,7 @@ class StandingsTest(LeagueCase):
         row = self.row(self.body(), self.alice)
         self.assertEqual(row["total_points"], 9)
         self.assertEqual(self.round_row(row, R4)["state"], "upcoming")
-        self.assertIsNone(self.row(self.body(R4), self.alice)["points"])
+        self.assertEqual(self.alice.get(self.url(R4)).status_code, 423)
         self.assertEqual(self.alice.get(self.url(123456)).status_code, 404)
 
     def test_unverified_schedule_retains_only_eligible_known_totals_and_withholds_rank(self):
@@ -229,6 +230,8 @@ class StandingsTest(LeagueCase):
         body = self.body()
         self.assertFalse(body["coverage_verified"])
         self.assertTrue(all(self.round_row(e, R1)["state"] == "unavailable" for e in body["entries"]))
+        self.assertNotIn(R1, [r["round_id"] for r in body["available_rounds"]])
+        self.assertEqual(self.alice.get(self.url(R1)).status_code, 503)
 
     def test_invalid_result_reference_or_total_is_unavailable_not_a_score(self):
         self.now = lock(0).astimezone(UTC) + timedelta(days=2)
@@ -282,3 +285,43 @@ class StandingsTest(LeagueCase):
         self.assertEqual(response.status_code, 409)
         self.assertEqual(response.json()["detail"]["code"], "membership_conflict")
         self.assert_consistent()
+
+    def test_available_rounds_and_direct_access_follow_exact_lock_not_kickoff_or_scores(self):
+        self.db.reject_writes = True
+        deadline = lock(2).astimezone(UTC)
+        for seconds in (-1, 0, 1):
+            with self.subTest(seconds=seconds):
+                self.now = deadline + timedelta(seconds=seconds)
+                available = self.body()["available_rounds"]
+                self.assertEqual([r["round_id"] for r in available], [R1, R2] if seconds < 0 else [R1, R2, R3])
+                response = self.alice.get(self.url(R3))
+                self.assertEqual(response.status_code, 423 if seconds < 0 else 200, response.text)
+                if seconds < 0:
+                    self.assertEqual(response.json()["detail"]["code"], "standings_locked")
+                    self.assertNotIn("entries", response.json())
+                else:
+                    row = self.row(response.json(), self.bob)
+                    self.assertEqual(self.round_row(row, R3)["state"], "in_progress")
+                    self.assertIsNone(row["points"])
+                    self.assertIsNone(row["rank"])
+                self.assertEqual(self.alice.get(self.url(R4)).status_code, 423)
+        self.assertEqual(self.db["matchday_results"].docs, [])
+
+    def test_unverifiable_locks_are_omitted_and_direct_requests_fail_closed(self):
+        self.db["fixtures"].docs[:] = [f for f in self.db["fixtures"].docs if f["round_id"] != R2]
+        self.assertEqual([r["round_id"] for r in self.body()["available_rounds"]], [R1])
+        self.assertEqual(self.alice.get(self.url(R2)).status_code, 503)
+        self.db["observed_round_locks"].docs.append({"season_id": SEASON_ID, "round_id": R1, "locks_at": None})
+        self.assertEqual(self.body()["available_rounds"], [])
+        self.assertEqual(self.alice.get(self.url(R1)).status_code, 503)
+
+    def test_deadline_moved_during_standings_read_rejects_stale_direct_access(self):
+        def move():
+            for fixture in self.db["fixtures"].docs:
+                if fixture["round_id"] == R1:
+                    fixture["kickoff"] += timedelta(days=60)
+                    fixture["ended_at"] += timedelta(days=60)
+        self.db.before["matchday_results.find"] = move
+        response = self.alice.get(self.url(R1))
+        self.assertEqual(response.status_code, 423, response.text)
+        self.assertNotIn("entries", response.json())

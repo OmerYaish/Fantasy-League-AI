@@ -58,6 +58,33 @@ def _rank(entries: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return entries
 
 
+async def _schedule(repo: FantasyRepository, db: Any, season: Season,
+                    now: datetime) -> tuple[list[MatchdayTimes], set[int]]:
+    round_ids = {r.id for r in season.rounds}
+    try:
+        matchdays, _ = matchday_schedule(season.rounds, await repo.fixtures(season.id), now,
+                                         FeedDeadline.of_season(season))
+    except DeadlineUnverifiable:
+        log.warning("league standings schedule unverifiable")
+        matchdays = []
+    try:
+        seen = await ObservedLocks(db).observed(season.id)
+    except (KeyError, TypeError, ValueError, AttributeError):
+        log.warning("league standings observed-lock evidence unverifiable")
+        return matchdays, round_ids
+    unverified = (round_ids - {m.round_id for m in matchdays}) | {
+        m.round_id for m in moved_after_lock(matchdays, seen, now)}
+    return matchdays, unverified
+
+
+def _require_locked(round_id: int, matchdays: list[MatchdayTimes], unverified: set[int], now: datetime) -> None:
+    target = next((m for m in matchdays if m.round_id == round_id), None)
+    if target is None or round_id in unverified:
+        raise LeagueError("standings_unavailable")
+    if target.locks_at > now:
+        raise LeagueError("standings_locked")
+
+
 async def standings(store: LeagueStore, league_id: Any, user_id: Any, now: datetime,
                     round_id: int | None = None) -> dict[str, Any]:
     league = await store.authorized(league_id, user_id)
@@ -77,15 +104,9 @@ async def standings(store: LeagueStore, league_id: Any, user_id: Any, now: datet
     round_ids = {r.id for r in season.rounds}
     if round_id is not None and round_id not in round_ids:
         raise LeagueError("round_not_found")
-    try:
-        matchdays, _ = matchday_schedule(season.rounds, await repo.fixtures(season_id), now,
-                                         FeedDeadline.of_season(season))
-    except DeadlineUnverifiable:
-        log.warning("league standings schedule unverifiable")
-        matchdays = []
-    seen = await ObservedLocks(db).observed(season_id)
-    unverified = (round_ids - {m.round_id for m in matchdays}) | {
-        m.round_id for m in moved_after_lock(matchdays, seen, now)}
+    matchdays, unverified = await _schedule(repo, db, season, now)
+    if round_id is not None:
+        _require_locked(round_id, matchdays, unverified, now)
     by_round = {m.round_id: m for m in matchdays}
     user_ids = [m["user_id"] for m in members]
     profiles = {u["_id"]: u for u in await db["users"].find({"_id": {"$in": user_ids}},
@@ -148,13 +169,23 @@ async def standings(store: LeagueStore, league_id: Any, user_id: Any, now: datet
                          "unavailable_round_ids": [v["round_id"] for v in values if v["state"] == "unavailable"]},
             "rounds": values,
         })
-    # Do not publish a stale roster if membership changed while the bounded read set was being loaded.
+    # Do not publish stale deadlines or a stale roster after loading the bounded read set.
+    checked, checked_unverified = await _schedule(repo, db, season, now)
+    if round_id is not None:
+        _require_locked(round_id, checked, checked_unverified, now)
+    if (checked_unverified != unverified
+            or [(m.round_id, m.index, m.locks_at) for m in checked] !=
+            [(m.round_id, m.index, m.locks_at) for m in matchdays]):
+        raise LeagueError("standings_unavailable")
     current = await store.authorized(league_id, user_id)
     if current["revision"] != league["revision"]:
         raise LeagueError("membership_conflict")
     return {"league_id": str(league_id), "season_id": season_id, "round_id": round_id,
             "server_time": now.isoformat(), "schedule_verified": not unverified and bool(round_ids),
             "coverage_verified": not unverified and bool(round_ids) and all(e["coverage"]["verified"] for e in entries),
+            "available_rounds": [
+                {"round_id": r.id, "round_index": r.index, "locked_at": by_round[r.id].locks_at.isoformat()}
+                for r in ordered if r.id not in unverified and r.id in by_round and by_round[r.id].locks_at <= now],
             "entries": _rank(entries)}
 
 

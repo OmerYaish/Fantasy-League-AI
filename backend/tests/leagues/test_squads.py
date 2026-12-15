@@ -112,18 +112,19 @@ class MemberSquadTest(LeagueCase):
             with self.subTest(offset=offset):
                 self.now = deadline + offset
                 standings = self.alice.get(f"/api/leagues/{self.league['id']}/rounds/{R1}/standings")
+                if offset < timedelta():
+                    self.assertEqual(standings.status_code, 423)
+                    self.error("round_unlocked", 423)
+                    continue
                 self.assertEqual(standings.status_code, 200, standings.text)
                 member_id = str(self.member(self.bob, self.league["id"])["_id"])
                 row = next(e for e in standings.json()["entries"] if e["member_id"] == member_id)
                 self.assertEqual(next(r for r in row["rounds"] if r["round_id"] == R1)["state"], state)
                 self.assertIsNone(row["points"])
-                if offset < timedelta():
-                    self.error("round_unlocked", 423)
-                else:
-                    body = self.body()
-                    self.assertEqual(datetime.fromisoformat(body["locked_at"]), deadline)
-                    self.assertEqual(body["squad"], squad())
-                    self.assertEqual(body["result"], {"state": "not_scored", "total_points": None, "players": []})
+                body = self.body()
+                self.assertEqual(datetime.fromisoformat(body["locked_at"]), deadline)
+                self.assertEqual(body["squad"], squad())
+                self.assertEqual(body["result"], {"state": "not_scored", "total_points": None, "players": []})
         self.assertEqual(self.db["matchday_results"].docs, [])
 
     def test_entry_committed_exactly_at_or_after_its_deadline_is_not_eligible(self):

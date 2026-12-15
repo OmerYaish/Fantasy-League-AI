@@ -54,6 +54,7 @@ export interface LeagueStandingsDto {
   server_time: string;
   schedule_verified: boolean;
   coverage_verified: boolean;
+  available_rounds: { round_id: number; round_index: number | null; locked_at: string }[];
   entries: LeagueStanding[];
 }
 

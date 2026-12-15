@@ -31,7 +31,7 @@ export function standingView(entry: LeagueStanding, roundId: number | null) {
 }
 
 export function standingsRounds(standings: LeagueStandingsDto) {
-  return [...new Map(standings.entries.flatMap((entry) => entry.rounds).map((round) => [round.round_id, {
+  return standings.available_rounds.map((round) => ({
     id: round.round_id, label: round.round_index === null ? `מחזור מזהה ${round.round_id}` : `מחזור ${round.round_index}`,
-  }])).values()];
+  }));
 }

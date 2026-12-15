@@ -306,7 +306,7 @@ try {
     await alice.unroute(pattern);
   });
 
-  await check("controlled lock clock denies one second before and enables viewing exactly at lock, before kickoff, during and after unscored matches", async () => {
+  await check("server-verified selector, direct standings and squads unlock exactly at the deadline, independently of kickoff and scores", async () => {
     const phases = [
       ["before_lock", "upcoming", false],
       ["at_lock", "in_progress", true],
@@ -325,29 +325,37 @@ try {
         if (phase === "at_lock") assert.equal(time, lock);
         if (phase === "after_lock") assert.equal(time, lock + 1000);
         if (["at_lock", "after_lock", "before_kickoff"].includes(phase)) assert.ok(time < Date.parse(clock.data.first_kickoff));
-        await alice.getByLabel("תצוגת הטבלה", { exact: true }).selectOption("803");
         await alice.getByRole("button", { name: "רענון הטבלה", exact: true }).click();
+        const selector = alice.getByLabel("תצוגת הטבלה", { exact: true });
+        await selector.waitFor();
+        const values = await selector.locator("option").evaluateAll((options) => options.map((option) => option.value));
+        assert.deepEqual(values, permitted ? ["", "801", "802", "803"] : ["", "801", "802"]);
+        const direct = await api(alice, `/api/leagues/${leagueId}/rounds/803/standings`);
+        const squad = await api(alice, historicalUrl(bobMember, 803));
+        if (!permitted) {
+          assert.equal(direct.status, 423);
+          assert.equal(direct.data.detail.code, "standings_locked");
+          assert.equal(squad.status, 423);
+          continue;
+        }
+        assert.equal(direct.status, 200);
+        assert.equal(Date.parse(direct.data.available_rounds.find((round) => round.round_id === 803).locked_at), lock);
+        await selector.selectOption("803");
         const rows = await assertServerRows(alice, leagueId, 803);
         const bob = rows.find((entry) => entry.manager_name === "Bob");
         assert.equal(bob.rounds.find((round) => round.round_id === 803).state, state);
         assert.equal(bob.points, null);
-        const squad = await api(alice, historicalUrl(bobMember, 803));
         const button = alice.getByRole("table", { name: "טבלת הדירוג", exact: true }).getByRole("row")
           .filter({ hasText: "Bob" }).getByRole("button", { name: /^צפייה בהרכב של / });
-        if (!permitted) {
-          assert.equal(squad.status, 423);
-          assert.equal(await button.count(), 0);
-        } else {
-          assert.equal(squad.status, 200);
-          assert.equal(Date.parse(squad.data.locked_at), lock);
-          assert.equal(squad.data.result.state, "not_scored");
-          assert.equal(squad.data.result.total_points, null);
-          await button.click();
-          const dialog = alice.getByRole("dialog", { name: "הרכב משתתף למחזור", exact: true });
-          await dialog.getByRole("article", { name: "הרכב שמור למחזור", exact: true }).waitFor();
-          assert.ok((await dialog.innerText()).includes("אין עדיין תוצאה שמורה למחזור זה."));
-          await dialog.getByRole("button", { name: "סגירה", exact: true }).click();
-        }
+        assert.equal(squad.status, 200);
+        assert.equal(Date.parse(squad.data.locked_at), lock);
+        assert.equal(squad.data.result.state, "not_scored");
+        assert.equal(squad.data.result.total_points, null);
+        await button.click();
+        const dialog = alice.getByRole("dialog", { name: "הרכב משתתף למחזור", exact: true });
+        await dialog.getByRole("article", { name: "הרכב שמור למחזור", exact: true }).waitFor();
+        assert.ok((await dialog.innerText()).includes("אין עדיין תוצאה שמורה למחזור זה."));
+        await dialog.getByRole("button", { name: "סגירה", exact: true }).click();
       }
     } finally {
       assert.equal((await api(alice, "/api/review/clock", "POST", { phase: "reset" })).status, 200);
@@ -381,9 +389,11 @@ try {
     await alice.unroute(pattern);
   });
 
-  await check("failed round read retries against the real backend; future rounds never show zero", async () => {
+  await check("locked-round reads retry while both future matchdays remain hidden and direct requests are denied", async () => {
     let fail = true;
-    const pattern = "**/rounds/803/standings";
+    await alice.getByLabel("תצוגת הטבלה", { exact: true }).selectOption("801");
+    await assertServerRows(alice, leagueId, 801);
+    const pattern = "**/rounds/802/standings";
     await alice.route(pattern, async (route) => {
       if (fail) {
         await route.fulfill({ status: 503, contentType: "application/json",
@@ -391,15 +401,21 @@ try {
       }
       else await route.continue();
     });
-    await alice.getByLabel("תצוגת הטבלה", { exact: true }).selectOption("803");
+    await alice.getByLabel("תצוגת הטבלה", { exact: true }).selectOption("802");
     const retry = alice.getByRole("region", { name: "דירוג הליגה", exact: true }).getByRole("button", { name: "ניסיון טעינה נוסף", exact: true });
     await retry.waitFor();
     fail = false;
     await retry.click();
-    const entries = await assertServerRows(alice, leagueId, 803);
-    assert.ok(entries.every((entry) => entry.points === null && entry.rank === null));
-    assert.equal(await alice.getByRole("table", { name: "טבלת הדירוג", exact: true })
-      .getByRole("button", { name: /^צפייה בהרכב של / }).count(), 0, "Unlocked squad actions must be hidden");
+    const entries = await assertServerRows(alice, leagueId, 802);
+    assert.equal(entries.find((entry) => entry.manager_name === "Bob").points, 12);
+    const values = await alice.getByLabel("תצוגת הטבלה", { exact: true }).locator("option")
+      .evaluateAll((options) => options.map((option) => option.value));
+    assert.deepEqual(values, ["", "801", "802"]);
+    for (const roundId of [803, 804]) {
+      const response = await api(alice, `/api/leagues/${leagueId}/rounds/${roundId}/standings`);
+      assert.equal(response.status, 423);
+      assert.ok(!("entries" in response.data));
+    }
     await alice.unroute(pattern);
   });
 
