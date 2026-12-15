@@ -98,6 +98,28 @@ class StandingsTest(LeagueCase):
             self.assertEqual([e["rank"] for e in body["entries"]], [1, 2, 2, 4])
             self.assertEqual([e["tied"] for e in body["entries"]], [False, True, True, False])
 
+    def test_one_time_name_is_authoritative_without_changing_scores_or_ranks(self):
+        self.now = lock(0).astimezone(UTC) + timedelta(days=2)
+        self.team_docs[self.alice.user.key]["name"] = "קבוצה ללא שם"
+        self.result(self.alice, R1, 0)
+        self.result(self.bob, R1, -3)
+        before = {rid: self.body(rid) for rid in (None, R1)}
+        results = copy.deepcopy(self.db["matchday_results"].docs)
+        memberships = copy.deepcopy(self.db["league_memberships"].docs)
+        team = copy.deepcopy(self.team_docs[self.alice.user.key])
+        response = self.alice.put("/api/me/team/name", json={"name": "שם חדש וקבוע"}, headers=SAME_ORIGIN)
+        self.assertEqual(response.status_code, 200, response.text)
+        for rid in (None, R1):
+            after = self.body(rid)
+            for entry in before[rid]["entries"]:
+                if entry["is_current_user"]:
+                    entry["team_name"] = "שם חדש וקבוע"
+            self.assertEqual(after, before[rid])
+        self.assertEqual(self.db["matchday_results"].docs, results)
+        self.assertEqual(self.db["league_memberships"].docs, memberships)
+        current = next(d for d in self.db["fantasy_teams"].docs if d["user_id"] == self.alice.user.key)
+        self.assertEqual(current, {**team, "name": "שם חדש וקבוע"})
+
     def test_late_join_includes_previous_legitimate_results(self):
         dave = self.sign_in("late")
         self.team_docs[dave.user.key] = self.saved_team(dave)

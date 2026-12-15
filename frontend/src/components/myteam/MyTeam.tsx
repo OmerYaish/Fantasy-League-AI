@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { useAuth } from "@/components/auth/AuthProvider";
 import LeagueInvitationBanner from "@/components/leagues/LeagueInvitationBanner";
@@ -12,6 +12,7 @@ import { api, teamApi, TeamApiError, type SavedTeamDto, type TransfersDto } from
 import { loginPageHref } from "@/lib/auth";
 import { edit, initialDraft, isDirty, saveBlockers, transferSummary, type DraftState } from "@/lib/draft";
 import { shortName } from "@/lib/format";
+import { savedTeamName, teamNameError } from "@/lib/teamName";
 import { headerFigures, rowHint, seasonHint, seasonTotalView, type MatchdayResultDto, type MatchdayStatusDto } from "@/lib/matchdayResults";
 import { cardPoints, draftIsShownSquad, effectiveCaptainId, pitchRoundId, pitchSwitchAtMs, roundsToLoad } from "@/lib/pitchPoints";
 import { rulesFromSeason, type SlotTarget } from "@/lib/lineup";
@@ -37,6 +38,7 @@ import EditControls, { type SaveMode } from "./EditControls";
 import Pitch from "./Pitch";
 import SquadActions, { type SquadAction } from "./SquadActions";
 import TeamHeader from "./TeamHeader";
+import TeamNameInput from "./TeamNameInput";
 import TransferCountdown, { useNow } from "./TransferCountdown";
 import { useRoundPoints } from "./useRoundPoints";
 
@@ -83,6 +85,10 @@ export default function MyTeam() {
   const [seenUser, setSeenUser] = useState<string | null | undefined>(undefined);
   const [keepDraftOnSignOut, setKeepDraftOnSignOut] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [naming, setNaming] = useState(false);
+  const [names, setNames] = useState<{ owner: string | null; saved: string | null; draft: string }>({
+    owner: null, saved: null, draft: "",
+  });
   const [conflict, setConflict] = useState<{ current: SavedTeamDto | null } | null>(null);
   const [windowDto, setWindowDto] = useState<SquadWindowDto | null | undefined>(undefined); // undefined: loading
   const [windowAttempt, setWindowAttempt] = useState(0);
@@ -94,11 +100,20 @@ export default function MyTeam() {
   const [pointsRefresh, setPointsRefresh] = useState(0);
   const mode: SaveMode | null = auth.status === "loading" ? null : auth.status === "authenticated" ? "member" : "guest";
   const userId = auth.status === "authenticated" ? auth.user.id : null;
+  const writes = useRef<{ owner: string | null; controller: AbortController } | null>(null);
+  useEffect(() => {
+    const scope = { owner: userId, controller: new AbortController() };
+    writes.current = scope;
+    return () => scope.controller.abort();
+  }, [userId]);
 
   // Signing out (from the menu) starts an empty guest draft, so the account's squad is not left in the
   // page; a session that expired during a save keeps the draft so it can be saved after signing in again.
   if (mode !== null && seenUser !== userId) {
     setSeenUser(userId);
+    setNames({ owner: userId, saved: null, draft: "" });
+    setNaming(false);
+    setSaving(false);
     if (typeof seenUser === "string" && userId === null) {
       if (!keepDraftOnSignOut) setDraft(initialDraft());
       else setDraft((d) => ({ ...d, baseline: null })); // a guest has no locked squad
@@ -162,10 +177,12 @@ export default function MyTeam() {
     const controller = new AbortController();
     teamApi.load(controller.signal).then(
       (res) => {
+        if (controller.signal.aborted) return;
         const synced = adoptGuestDraft(hydrate(res.team, new Map(pool.map((p) => [p.id, p])), res.transfers), readGuestDraft(storage));
         clearGuestDraft(storage);
         setDraft(synced.draft);
         setVersion(synced.version);
+        setNames({ owner: userId, saved: savedTeamName(res.team?.name), draft: "" });
         setServerTransfers(res.transfers ?? null);
         setConflict(null);
         setWindowDto(res.window);
@@ -190,7 +207,7 @@ export default function MyTeam() {
       },
     );
     return () => controller.abort();
-  }, [teamKey, pool, refreshAuth]);
+  }, [teamKey, pool, refreshAuth, userId]);
 
   // Signed in: the user's own stored matchday results, read only for the header's two scoring figures.
   const [resultsLoad, setResultsLoad] = useState<{ key: string; state: ResultsState } | null>(null);
@@ -311,7 +328,8 @@ export default function MyTeam() {
   const squadIds = squadPlayerIds(squad);
   const validation = validateSquad(squad, playersById, rules);
   const transfers = transferSummary(draft, rules);
-  const blockers = saveBlockers(draft, playersById, rules);
+  const nameIssue = mode === "member" && version === null ? teamNameError(names.draft) : null;
+  const blockers = [...saveBlockers(draft, playersById, rules), ...(nameIssue ? [nameIssue] : [])];
   const dirty = isDirty(draft);
   const selected = selectedId === null ? undefined : playersById.get(selectedId);
   const name = (id: number) => shortName(playersById.get(id)?.name ?? null);
@@ -372,7 +390,9 @@ export default function MyTeam() {
   };
 
   const onSave = async () => {
-    if (mode !== "member" || saving) return;
+    if (mode !== "member" || saving || naming) return;
+    const scope = writes.current;
+    if (!scope || scope.owner !== userId || scope.controller.signal.aborted) return;
     if (blockers.length) {
       setNotice({ tone: "error", text: blockers[0] });
       return;
@@ -381,17 +401,23 @@ export default function MyTeam() {
     const sent = draft.working;
     setSaving(true);
     try {
-      const res = await teamApi.save({ squad: toDto(sent), expected_version: version });
+      const res = await teamApi.save(version === null
+        ? { squad: toDto(sent), expected_version: null, name: names.draft.trim() }
+        : { squad: toDto(sent), expected_version: version }, fetch, scope.controller.signal);
+      if (scope.controller.signal.aborted) return;
       if (!res.team) throw new TeamApiError("server", "אירעה שגיאה בשמירה.", null);
       const synced = confirmSave(draft, res.team, res.transfers);
       // Edits made while the request was in flight stay as unsaved changes on top of the confirmed squad.
       setDraft((d) => ({ ...synced.draft, working: d.working === sent ? synced.draft.working : d.working }));
       setVersion(synced.version);
+      setNames((previous) => previous.owner === userId
+        ? { owner: userId, saved: savedTeamName(res.team?.name), draft: "" } : previous);
       setServerTransfers(res.transfers ?? null);
       setConflict(null);
       setWindowDto(res.window);
       setNotice({ tone: "success", text: "הקבוצה נשמרה בחשבון שלך." });
     } catch (err) {
+      if (scope.controller.signal.aborted) return;
       const e = err instanceof TeamApiError ? err : new TeamApiError("server", "אירעה שגיאה בשמירה.", null);
       if (e.kind === "unauthenticated") {
         setKeepDraftOnSignOut(true); // the draft survives the expired session
@@ -405,7 +431,31 @@ export default function MyTeam() {
       }
       setNotice({ tone: "error", text: e.kind === "invalid" && e.details.issues?.length ? e.details.issues[0].message : e.message });
     } finally {
-      setSaving(false);
+      if (!scope.controller.signal.aborted) setSaving(false);
+    }
+  };
+
+  const onSaveName = async () => {
+    if (mode !== "member" || naming || saving || teamNameError(names.draft)) return;
+    const scope = writes.current;
+    if (!scope || scope.owner !== userId || scope.controller.signal.aborted) return;
+    setNaming(true);
+    try {
+      const res = await teamApi.setName(names.draft.trim(), fetch, scope.controller.signal);
+      if (scope.controller.signal.aborted) return;
+      setNames((previous) => previous.owner === userId ? { ...previous, saved: res.name, draft: "" } : previous);
+      setNotice({ tone: "success", text: "שם הקבוצה נשמר. ההרכב והניקוד לא השתנו." });
+    } catch (err) {
+      if (scope.controller.signal.aborted) return;
+      const e = err instanceof TeamApiError ? err : new TeamApiError("server", "לא ניתן לשמור את שם הקבוצה. נסו שוב.", null);
+      if (e.kind === "unauthenticated") void refreshAuth();
+      if (e.details.code === "team_name_locked" && e.details.current) {
+        const currentName = savedTeamName(e.details.current.name);
+        setNames((previous) => previous.owner === userId ? { ...previous, saved: currentName } : previous);
+      }
+      setNotice({ tone: "error", text: e.message });
+    } finally {
+      if (!scope.controller.signal.aborted) setNaming(false);
     }
   };
 
@@ -419,6 +469,7 @@ export default function MyTeam() {
     const synced = takeServerVersion(draft, conflict.current, playersById);
     setDraft(synced.draft);
     setVersion(synced.version);
+    setNames((previous) => ({ ...previous, saved: savedTeamName(conflict.current?.name) }));
     setConflict(null);
     setNotice({ tone: "success", text: "נטענה הגרסה השמורה העדכנית." });
   };
@@ -428,6 +479,7 @@ export default function MyTeam() {
       <div className="mx-auto w-full max-w-4xl space-y-4">
         <LeagueInvitationBanner saved={mode === "member" && teamStatus === "ready" && version !== null} />
         <TeamHeader
+          name={names.owner === userId ? names.saved : null}
           matchdayIndex={current?.index ?? null}
           totalMatchdays={season.total_rounds}
           remainingBudget={validation.remaining}
@@ -456,6 +508,13 @@ export default function MyTeam() {
               : { value: "יצירה", hint: "בניית קבוצה — העברות ללא הגבלה" }
           }
         />
+        {mode === "member" && !names.saved && (
+          <TeamNameInput
+            value={names.draft} busy={saving || naming}
+            onChange={(value) => setNames((previous) => ({ ...previous, draft: value }))}
+            onSave={version !== null ? () => void onSaveName() : undefined}
+          />
+        )}
         <TransferCountdown state={windowView} now={now} />
         {mode === "guest" && (
           <p className="notice notice-warn">
@@ -531,7 +590,7 @@ export default function MyTeam() {
           issues={blockers}
           dirty={dirty}
           hasSavedTeam={version !== null}
-          saving={saving}
+          saving={saving || naming}
           locked={locked}
           signInHref={loginPageHref("/")}
           onSave={() => void onSave()}

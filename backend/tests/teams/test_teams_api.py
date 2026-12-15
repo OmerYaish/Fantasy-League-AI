@@ -65,6 +65,8 @@ class TeamsApiTest(unittest.TestCase):
         return client
 
     def put(self, client, body, headers=SAME_ORIGIN):
+        if body.get("expected_version") is None:
+            body = {"name": "קבוצת בדיקה", **body}
         return client.put("/api/me/team", json=body, headers=headers)
 
     def teams(self):
@@ -165,7 +167,7 @@ class TeamsApiTest(unittest.TestCase):
         alice_id = self.alice.user.id
         forged = self.put(self.bob, {"squad": squad(captain_id=31), "expected_version": 1, "user_id": alice_id})
         self.assertEqual(forged.status_code, 422)
-        res = self.bob.put(f"/api/me/team?user_id={alice_id}", json={"squad": squad(captain_id=31), "expected_version": None},
+        res = self.bob.put(f"/api/me/team?user_id={alice_id}", json={"squad": squad(captain_id=31), "expected_version": None, "name": "הקבוצה של בוב"},
                            headers=SAME_ORIGIN)
         self.assertEqual(res.status_code, 200)
         self.assertEqual(self.bob.get(f"/api/me/team?user_id={alice_id}").json()["team"]["squad"]["captain_id"], 31)
@@ -234,7 +236,8 @@ class TeamsApiTest(unittest.TestCase):
         res = self.put(self.alice, {"squad": squad(), "expected_version": None, "name": "x" * 41})
         self.assertEqual(res.status_code, 422)
         res = self.put(self.alice, {"squad": squad(), "expected_version": None, "name": "   "})
-        self.assertIsNone(res.json()["team"]["name"])
+        self.assertEqual(res.status_code, 422)
+        self.assertEqual(self.teams(), [])
 
     def test_saved_squad_loads_even_after_player_data_changed(self):
         self.create()

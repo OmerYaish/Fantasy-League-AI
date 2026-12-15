@@ -95,6 +95,10 @@ export interface TeamResponse {
   selection?: SelectionMetaDto;
 }
 
+export type TeamSaveDto = { squad: SquadDto } & (
+  { expected_version: null; name: string } | { expected_version: number; name?: never }
+);
+
 export interface WindowResponse {
   season_id: number;
   server_time: string;
@@ -171,8 +175,11 @@ export const teamApi = {
   load: (signal?: AbortSignal, fetchImpl: Fetch = fetch) => teamRequest<TeamResponse>("/api/me/team", { signal }, fetchImpl),
   /** The signed-in user's own matchday results (never another user's; no id is sent). */
   results: (signal?: AbortSignal, fetchImpl: Fetch = fetch) => teamRequest<MatchdayResultsResponse>("/api/me/results", { signal }, fetchImpl),
-  save: (body: { squad: SquadDto; expected_version: number | null }, fetchImpl: Fetch = fetch) =>
-    teamRequest<TeamResponse>("/api/me/team", { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }, fetchImpl),
+  save: (body: TeamSaveDto, fetchImpl: Fetch = fetch, signal?: AbortSignal) =>
+    teamRequest<TeamResponse>("/api/me/team", { method: "PUT", signal, headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }, fetchImpl),
+  setName: (name: string, fetchImpl: Fetch = fetch, signal?: AbortSignal) =>
+    teamRequest<{ season_id: number; name: string }>("/api/me/team/name",
+      { method: "PUT", signal, headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name }) }, fetchImpl),
 };
 
 export const api = {

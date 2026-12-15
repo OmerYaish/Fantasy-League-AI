@@ -38,6 +38,8 @@ from typing import Any
 from pymongo import ASCENDING, IndexModel, ReturnDocument
 from pymongo.errors import DuplicateKeyError
 
+from app.services.team_names import saved_team_name, validate_team_name
+
 TEAMS = "fantasy_teams"
 SAVED = {"version": {"$gt": 0}}  # a saved team; version 0 is an unactivated first-save placeholder
 TEAM_INDEXES = [IndexModel([("user_id", ASCENDING), ("season_id", ASCENDING)], unique=True, name="user_season_unique")]
@@ -49,6 +51,14 @@ class TeamVersionConflict(Exception):
 
 class TeamWriteRefused(Exception):
     """The write reached the database after the deadline, or the round's entry is already locked."""
+
+
+class TeamNameLocked(Exception):
+    """A permanent name has already been saved."""
+
+
+class TeamNotFound(Exception):
+    """The owner has no saved team in this season."""
 
 
 def _utc(value: datetime | None) -> datetime | None:
@@ -158,13 +168,13 @@ class TeamStore:
 
     async def update(self, user_id: Any, season_id: int, expected_version: int, squad: dict[str, Any],
                      name: str | None, now: datetime, *, deadline: datetime | None, round_id: int | None) -> TeamRecord:
+        if name is not None:
+            raise TeamNameLocked("squad updates cannot change team names")
         _require(deadline, round_id)
         version = expected_version + 1
         changes: dict[str, Any] = {"squad": {"$literal": squad}, "version": version, "updated_at": now,
                                    "committed_at": "$$NOW",
                                    "rounds": _with_entry(round_id, self._entry_fields(squad, version, deadline))}
-        if name is not None:
-            changes["name"] = {"$literal": name}
         query = {"user_id": user_id, "season_id": season_id, "version": expected_version, **_write_guard(deadline, round_id)}
         doc = await self._teams.find_one_and_update(query, [{"$set": changes}], return_document=ReturnDocument.AFTER)
         if doc is None:
@@ -172,6 +182,22 @@ class TeamStore:
             if current is not None and current.version == expected_version:
                 raise TeamWriteRefused("the deadline passed or the round's entry is already locked")
             raise TeamVersionConflict("the team changed since it was loaded")
+        return TeamRecord.from_doc(doc)
+
+    async def set_name_once(self, user_id: Any, season_id: int, name: str) -> TeamRecord:
+        name = validate_team_name(name)
+        key = {"user_id": user_id, "season_id": season_id, **SAVED}
+        current = await self._teams.find_one(key)
+        if current is None:
+            raise TeamNotFound("no saved team for this owner and season")
+        if saved_team_name(current.get("name")) is not None:
+            raise TeamNameLocked("the team already has a permanent name")
+        # Match the exact unnamed value we read: concurrent naming can have only one winner.
+        doc = await self._teams.find_one_and_update(
+            {**key, "name": current.get("name")}, {"$set": {"name": name}},
+            return_document=ReturnDocument.AFTER)
+        if doc is None:
+            raise TeamNameLocked("the name was saved by another request")
         return TeamRecord.from_doc(doc)
 
     @staticmethod

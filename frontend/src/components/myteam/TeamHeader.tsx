@@ -1,4 +1,5 @@
 import { formatPoints, formatPrice } from "@/lib/format";
+import { savedTeamName } from "@/lib/teamName";
 
 // Hairline dividers between figures: two per row on phones (budget, transfers / matchday points, season total),
 // one row of four from `sm`. The first figure of each row has no divider.
@@ -22,6 +23,7 @@ function Fact({ label, value, hint, tone = "default", wrapHint = false, hintTone
  * Unknown values show "—".
  */
 export default function TeamHeader({
+  name,
   matchdayIndex,
   totalMatchdays,
   remainingBudget,
@@ -33,6 +35,7 @@ export default function TeamHeader({
   totalHint,
   transfers,
 }: {
+  name?: string | null;
   matchdayIndex: number | null;
   totalMatchdays: number | null;
   remainingBudget: number | null;
@@ -47,7 +50,7 @@ export default function TeamHeader({
   return (
     <section className="space-y-5">
       <div className="flex flex-wrap items-end justify-between gap-x-6 gap-y-1">
-        <h1 className="page-title">הקבוצה שלי</h1>
+        <h1 className="page-title min-w-0 break-words [overflow-wrap:anywhere]">{savedTeamName(name) ?? "הקבוצה שלי"}</h1>
         <p className="mb-1 text-sm text-ink-300">
           {matchdayIndex !== null && (
             <>

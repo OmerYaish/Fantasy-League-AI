@@ -6,6 +6,7 @@ All persistence is the rollback-capable transaction double, NOT a real replica s
 """
 from __future__ import annotations
 
+import os
 import secrets
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
@@ -38,13 +39,18 @@ from tests.leagues.db import LeagueDatabase
 from tests.teams.data import LEAGUE, SEASON_ID, league_fixtures, league_players, league_rounds, seed, squad, swap
 from tests.teams.test_round_entries import lock
 
-ORIGIN = "http://localhost:3001"
+ORIGIN = os.environ.get("REVIEW_APP_ORIGIN", "http://localhost:3001")
+_origin = urlsplit(ORIGIN)
+if (_origin.scheme != "http" or _origin.hostname not in ("localhost", "127.0.0.1")
+        or _origin.username or _origin.password or _origin.path or _origin.query or _origin.fragment):
+    raise RuntimeError("The synthetic review origin must be a loopback HTTP origin.")
 ACCOUNTS = {
     "alice": ("Alice", "אריות הצפון"),
     "bob": ("Bob", "כוכבי הדרום"),
     "carol": ("Carol", "הקבוצה עם השם הארוך במיוחד לחברים"),
     "dave": ("Dave", "חסרים נתונים"),
     "new": ("New manager", None),
+    "unnamed": ("Unnamed manager", "קבוצה ללא שם"),
 }
 
 

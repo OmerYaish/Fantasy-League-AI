@@ -45,7 +45,9 @@ class MemoryStorage {
 }
 
 function respond(status: number, body?: unknown) {
-  return vi.fn(async () => new Response(body === undefined ? null : JSON.stringify(body), { status }));
+  return vi.fn<(input: string, init?: RequestInit) => Promise<Response>>(
+    async () => new Response(body === undefined ? null : JSON.stringify(body), { status }),
+  );
 }
 
 describe("canonical squad format", () => {
@@ -196,6 +198,21 @@ describe("team API", () => {
     const body = JSON.parse(String(init.body));
     expect(body).toEqual({ squad: dto, expected_version: 3 });
     expect(JSON.stringify(body)).not.toMatch(/price|user|email|team_id/);
+  });
+
+  it("sends the initial name with the first squad but uses a name-only request for an existing team", async () => {
+    const fetchImpl = respond(200, { season_id: 12, name: "אלופות אירופה" });
+    await teamApi.save({ squad: dto, expected_version: null, name: "אלופות אירופה" }, fetchImpl);
+    const initial = fetchImpl.mock.calls[0];
+    expect(JSON.parse(String(initial[1]?.body))).toEqual({ squad: dto, expected_version: null, name: "אלופות אירופה" });
+    await teamApi.setName("אלופות אירופה", fetchImpl);
+    const naming = fetchImpl.mock.calls[1];
+    expect(naming[0]).toBe("/api/me/team/name");
+    expect(naming[1]).toMatchObject({ method: "PUT", credentials: "same-origin", cache: "no-store" });
+    expect(JSON.parse(String(naming[1]?.body))).toEqual({ name: "אלופות אירופה" });
+    await expect(teamApi.setName("שינוי", respond(409, {
+      detail: { code: "team_name_locked", message: "שם הקבוצה כבר נשמר ולא ניתן לשנות אותו." },
+    }))).rejects.toMatchObject({ kind: "conflict", details: { code: "team_name_locked" } });
   });
 
   it("maps every failure to a kind and a Hebrew message", async () => {

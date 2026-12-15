@@ -6,6 +6,7 @@ PUT  /api/me/team          create or update it: same-origin, server-validated, v
                            transfer-limited against the user's last locked squad. The same atomic write
                            records the squad as the entry of the matchday the window belongs to.
 GET  /api/me/locks         read-only: the squads that applied to the user's locked matchdays this season
+PUT  /api/me/team/name     name an existing unnamed team once, without changing its squad or entries
 
 The owner is always the session's user; no endpoint takes a user id. Errors carry
 {"detail": {"code", "message"}} with a Hebrew message for the user.
@@ -17,7 +18,7 @@ from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, Request
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, ConfigDict, Field, StrictInt, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, StrictInt, StrictStr, ValidationError
 from pymongo.errors import PyMongoError
 
 from app.api.auth import NO_STORE, CurrentUser, Now, SameOrigin
@@ -25,7 +26,8 @@ from app.core.database import DatabaseNotConfiguredError
 from app.models.fantasy import Season
 from app.repositories.fantasy import FantasyRepository
 from app.repositories.observed_locks import ObservedLocks
-from app.repositories.teams import TeamRecord, TeamStore, TeamVersionConflict, TeamWriteRefused
+from app.repositories.teams import (TeamNameLocked, TeamNotFound, TeamRecord, TeamStore, TeamVersionConflict,
+                                    TeamWriteRefused)
 from app.services.deadlines import DeadlineUnverifiable
 from app.services.fantasy_queries import DataNotSyncedError
 from app.services.round_entries import gate_window, locked_squads, moved_after_lock, transfer_baseline
@@ -33,18 +35,21 @@ from app.services.squad_rules import SquadIn, SquadRules, validate_squad
 from app.services.squad_window import (FeedDeadline, MatchdayTimes, SquadWindow, matchday_schedule, squad_window,
                                        unavailable)
 from app.services.transfers import TransferPolicy, limit_message, transfer_status
+from app.services.team_names import InvalidTeamName, saved_team_name, validate_team_name
 
 router = APIRouter(tags=["teams"])
 log = logging.getLogger(__name__)
-
-MAX_TEAM_NAME = 40
-
 
 class TeamSaveIn(BaseModel):
     model_config = ConfigDict(extra="forbid")
     squad: SquadIn
     expected_version: StrictInt | None = Field(default=None, ge=1)  # null: "I have no saved team yet"
-    name: str | None = Field(default=None, max_length=MAX_TEAM_NAME)
+    name: StrictStr | None = None
+
+
+class TeamNameIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    name: StrictStr
 
 
 # --- dependencies -------------------------------------------------------------------------------------
@@ -158,7 +163,7 @@ def team_body(team: TeamRecord | None, unavailable: list[int] | None = None,
               unselectable: list[int] | None = None) -> dict[str, Any] | None:
     if team is None:
         return None
-    return {"name": team.name, "squad": team.squad, "version": team.version, "formation": _formation(team.squad),
+    return {"name": saved_team_name(team.name), "squad": team.squad, "version": team.version, "formation": _formation(team.squad),
             "created_at": team.created_at.isoformat(), "updated_at": team.updated_at.isoformat(),
             "unavailable_player_ids": unavailable or [],
             # Saved players Sport5's team builder no longer offers: kept in the squad, but cannot be picked again.
@@ -219,6 +224,17 @@ async def my_locks(user: CurrentUser, repo: Repo, teams: Teams, observed: Observ
 async def save_my_team(body: TeamSaveIn, user: CurrentUser, _: SameOrigin, repo: Repo, teams: Teams,
                        observed: Observed, now: Now) -> JSONResponse:
     season = await current_season(repo)
+    saved = await teams.get(user.key, season.id)
+    name = None
+    if body.expected_version is None and saved is None:
+        try:
+            name = validate_team_name(body.name)
+        except InvalidTeamName as exc:
+            return error(422, "invalid_team_name", str(exc))
+    elif body.expected_version is not None and "name" in body.model_fields_set:
+        return error(409, "team_name_locked",
+                     "לא ניתן לשנות שם קבוצה בשמירת ההרכב. לקבוצה ללא שם ניתן לשמור שם פעם אחת בנפרד.",
+                     current=team_body(saved))
     window, matchdays = await schedule_for(repo, observed, season, now, for_save=True)
     if not window.editable:
         return error(423, "squad_locked" if window.state != "unavailable" else "window_unavailable",
@@ -240,7 +256,6 @@ async def save_my_team(body: TeamSaveIn, user: CurrentUser, _: SameOrigin, repo:
     # in the saved squad is kept even if no longer selectable (a saved squad is never changed behind the user's
     # back). The approved snapshot stays valid regardless of its age; only a missing or invalid one blocks
     # additions (fail closed), while captain, lineup and removal changes stay possible.
-    saved = await teams.get(user.key, season.id)
     already = set(_ids(saved.squad)) if saved is not None else set()
     added = sorted(set(ids) - already)
     selection = await repo.selection(season)
@@ -265,7 +280,6 @@ async def save_my_team(body: TeamSaveIn, user: CurrentUser, _: SameOrigin, repo:
     if transfers.exceeded:
         return error(422, "transfer_limit_exceeded", limit_message(transfers), transfers=transfers.as_dict())
 
-    name = (body.name or "").strip() or None
     # The write itself is conditional on the database clock being before this window's lock (and before the
     # deadline recorded in the round's existing entry), so a save that reaches MongoDB late is never committed.
     try:
@@ -289,3 +303,18 @@ async def save_my_team(body: TeamSaveIn, user: CurrentUser, _: SameOrigin, repo:
                          "transfers": transfer_status(team.squad, baseline, policy, upcoming_round(window)).as_dict(),
                          "selection": selection.meta()},
                         headers=NO_STORE)
+
+
+@router.put("/me/team/name")
+async def name_my_team(body: TeamNameIn, user: CurrentUser, _: SameOrigin, repo: Repo, teams: Teams) -> JSONResponse:
+    season = await current_season(repo)
+    try:
+        team = await teams.set_name_once(user.key, season.id, body.name)
+    except InvalidTeamName as exc:
+        return error(422, "invalid_team_name", str(exc))
+    except TeamNotFound:
+        return error(404, "team_not_found", "עדיין אין קבוצה שמורה. בחרו שם ושמרו את ההרכב הראשון.")
+    except TeamNameLocked:
+        return error(409, "team_name_locked", "שם הקבוצה כבר נשמר ולא ניתן לשנות אותו.",
+                     current=team_body(await teams.get(user.key, season.id)))
+    return JSONResponse({"season_id": season.id, "name": team.name}, headers=NO_STORE)

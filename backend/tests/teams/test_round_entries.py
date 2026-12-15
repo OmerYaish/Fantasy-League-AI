@@ -104,7 +104,10 @@ class EntryTestCase(unittest.TestCase):
 
     # --- helpers --------------------------------------------------------------------------------------
     def save(self, client, sq, version):
-        return client.put("/api/me/team", json={"squad": sq, "expected_version": version}, headers=SAME_ORIGIN)
+        body = {"squad": sq, "expected_version": version}
+        if version is None:
+            body["name"] = "קבוצת בדיקה"
+        return client.put("/api/me/team", json=body, headers=SAME_ORIGIN)
 
     def saved(self, client, sq, version):
         res = self.save(client, sq, version)
