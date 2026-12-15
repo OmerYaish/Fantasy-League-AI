@@ -3,19 +3,19 @@ import { pitchLines, type SlotTarget, type Squad, type SquadRules } from "@/lib/
 import type { Player, Team } from "@/lib/types";
 
 import EmptySlot from "./EmptySlot";
-import PlayerCard, { type CaptainRole } from "./PlayerCard";
+import PlayerCard, { type CaptainRole, type CardInteraction, type SquadCardPlayer } from "./PlayerCard";
 
-export interface PitchProps {
+export type SquadInteraction = { readOnly: true; editable?: never; onSelectPlayer?: never; onRemovePlayer?: never; onAddSlot?: never }
+  | { readOnly?: false; editable: boolean; onSelectPlayer: (playerId: number) => void;
+      onRemovePlayer: (playerId: number) => void; onAddSlot: (target: SlotTarget) => void };
+
+export type PitchProps<P extends SquadCardPlayer = Player> = {
   squad: Squad;
-  players: Map<number, Player>;
+  players: Map<number, P>;
   clubs: Map<number, Team>;
-  pointsFor: (player: Player) => number | null;
+  pointsFor: (player: P) => number | null;
   rules: SquadRules;
-  onSelectPlayer: (playerId: number) => void;
-  onRemovePlayer: (playerId: number) => void;
-  editable: boolean;
-  onAddSlot: (target: SlotTarget) => void;
-}
+} & SquadInteraction;
 
 export function roleOf(squad: Squad, playerId: number): CaptainRole {
   if (squad.captainId === playerId) return "captain";
@@ -64,7 +64,10 @@ function Markings() {
 }
 
 /** Four lines, forwards at the top and the goalkeeper at the bottom; the formation follows the starters. */
-export default function Pitch({ squad, rules, players, clubs, pointsFor, editable, onSelectPlayer, onRemovePlayer, onAddSlot }: PitchProps) {
+export default function Pitch<P extends SquadCardPlayer = Player>(props: PitchProps<P>) {
+  const { squad, rules, players, clubs, pointsFor } = props;
+  const controls: CardInteraction = props.readOnly ? { readOnly: true }
+    : { onSelect: props.onSelectPlayer, onRemove: props.editable ? props.onRemovePlayer : undefined };
   const lines = [...pitchLines(squad, rules)].reverse();
   return (
     <div className="pitch relative overflow-hidden">
@@ -78,19 +81,18 @@ export default function Pitch({ squad, rules, players, clubs, pointsFor, editabl
                 <PlayerCard
                   key={id}
                   player={player}
-                  club={clubs.get(player.team_id)}
+                  club={player.team_id === null ? undefined : clubs.get(player.team_id)}
                   points={pointsFor(player)}
                   role={roleOf(squad, id)}
-                  onSelect={onSelectPlayer}
-                  onRemove={editable ? onRemovePlayer : undefined}
+                  {...controls}
                 />
               ) : null;
             })}
-            {Array.from({ length: line.requiredEmpty }, (_, i) => (
-              <EmptySlot key={`req-${i}`} disabled={!editable} label={POSITION_LABEL[line.position]} onAdd={() => onAddSlot({ kind: "starter", position: line.position })} />
+            {!props.readOnly && Array.from({ length: line.requiredEmpty }, (_, i) => (
+              <EmptySlot key={`req-${i}`} disabled={!props.editable} label={POSITION_LABEL[line.position]} onAdd={() => props.onAddSlot({ kind: "starter", position: line.position })} />
             ))}
-            {line.canAddMore && (
-              <EmptySlot label={POSITION_LABEL[line.position]} disabled={!editable} optional onAdd={() => onAddSlot({ kind: "starter", position: line.position })} />
+            {!props.readOnly && line.canAddMore && (
+              <EmptySlot label={POSITION_LABEL[line.position]} disabled={!props.editable} optional onAdd={() => props.onAddSlot({ kind: "starter", position: line.position })} />
             )}
           </div>
         ))}

@@ -75,6 +75,15 @@ async function assertServerRows(page, leagueId, roundId = null) {
   }
   return entries;
 }
+async function openSquad(page, manager, roundId = "802") {
+  await page.getByLabel("תצוגת הטבלה", { exact: true }).selectOption(roundId);
+  const table = page.getByRole("table", { name: "טבלת הדירוג", exact: true });
+  const row = table.getByRole("row").filter({ hasText: manager });
+  await row.getByRole("button", { name: /^צפייה בהרכב של / }).click();
+  const dialog = page.getByRole("dialog", { name: "הרכב משתתף למחזור", exact: true });
+  await dialog.getByRole("article", { name: "הרכב שמור למחזור", exact: true }).waitFor();
+  return dialog;
+}
 
 try {
   const alice = await newPage();
@@ -171,6 +180,121 @@ try {
     assert.ok((await incomplete.innerText()).includes("חסרים נתונים למחזור"));
   });
 
+  const members = (await api(alice, `/api/leagues/${leagueId}`)).data.members;
+  const bobMember = members.find((member) => member.manager_name === "Bob").member_id;
+  const aliceMember = members.find((member) => member.manager_name === "Alice").member_id;
+  const historicalUrl = (memberId, roundId) => `/api/leagues/${leagueId}/members/${memberId}/rounds/${roundId}/squad?season_id=77`;
+
+  await check("historical viewing uses immutable carry-forward squads and stored official points, never editable lineups", async () => {
+    const stored = await api(alice, historicalUrl(bobMember, 802));
+    assert.equal(stored.status, 200);
+    assert.equal(stored.data.carried_from_round_id, 801);
+    assert.equal(stored.data.squad.captain_id, 30, "Editable next-round captain is 31");
+    assert.ok(stored.data.squad.starters.DEF.includes(11), "Editable next-round defender is 15");
+    assert.ok(!stored.data.squad.starters.DEF.includes(15));
+    const dialog = await openSquad(alice, "Bob");
+    const article = dialog.getByRole("article", { name: "הרכב שמור למחזור", exact: true });
+    assert.ok((await article.innerText()).includes("מחזור 2"));
+    assert.ok((await article.innerText()).includes("4-4-2"));
+    assert.ok((await article.innerText()).includes("כוכבי הדרום"));
+    assert.equal(await article.getByRole("group", { name: /נקודות$/ }).count(), 15);
+    assert.equal(await article.getByRole("group", { name: /Player 1, .*0 נקודות$/ }).count(), 1);
+    assert.equal(await article.getByRole("group", { name: /Player 11, .*-3 נקודות$/ }).count(), 1);
+    assert.equal(await article.getByRole("group", { name: /Player 30, .*קפטן, 3 נקודות$/ }).count(), 1);
+    assert.equal(await article.getByRole("button").count(), 0, "Historical cards cannot edit or open current-player actions");
+    await dialog.getByRole("button", { name: "סגירה", exact: true }).click();
+    assert.equal((await api(alice, historicalUrl(bobMember, 804))).status, 423);
+    const newcomer = members.find((member) => member.manager_name === "New manager").member_id;
+    assert.equal((await api(alice, historicalUrl(newcomer, 801))).status, 404);
+  });
+
+  await check("five-player historical rows and long names fit 320px, 375px, tablet and desktop without clipping", async () => {
+    const dialog = await openSquad(alice, "Carol");
+    assert.ok((await dialog.innerText()).includes("3-5-2"));
+    for (const width of [320, 375, 768, 1440]) {
+      await alice.setViewportSize({ width, height: 900 });
+      const bounds = await dialog.evaluate((panel) => {
+        const outer = panel.getBoundingClientRect();
+        return [...panel.querySelectorAll('[role="group"][aria-label$="נקודות"]')].map((card) => {
+          const box = card.getBoundingClientRect();
+          return { left: box.left, right: box.right, outerLeft: outer.left, outerRight: outer.right, width: box.width };
+        });
+      });
+      assert.equal(bounds.length, 15);
+      assert.ok(bounds.every((box) => box.width >= 35 && box.left >= box.outerLeft && box.right <= box.outerRight),
+        `Clipped historical cards at ${width}px: ${JSON.stringify(bounds)}`);
+      if (process.env.SCREENSHOT_DIR) await alice.screenshot({ path: path.join(process.env.SCREENSHOT_DIR, `historical-squad-${width}.png`) });
+      const benchCards = dialog.getByRole("region", { name: "ספסל", exact: true }).getByRole("group", { name: /נקודות$/ });
+      assert.equal(await benchCards.count(), 4);
+      await benchCards.last().scrollIntoViewIfNeeded();
+      const benchBounds = await benchCards.last().boundingBox();
+      const panelBounds = await dialog.boundingBox();
+      assert.ok(benchBounds.y >= panelBounds.y && benchBounds.y + benchBounds.height <= panelBounds.y + panelBounds.height,
+        "The modal must scroll to expose the entire bench");
+      if (process.env.SCREENSHOT_DIR) await alice.screenshot({ path: path.join(process.env.SCREENSHOT_DIR, `historical-bench-${width}.png`) });
+      await dialog.getByRole("heading", { name: "הרכב המשתתף", exact: true }).scrollIntoViewIfNeeded();
+    }
+    await alice.setViewportSize({ width: 1280, height: 900 });
+    await alice.keyboard.press("Escape");
+    assert.equal(await alice.getByRole("dialog", { name: "הרכב משתתף למחזור", exact: true }).count(), 0);
+  });
+
+  await check("incomplete stored results retain known player zeroes and negatives but missing points remain dashes", async () => {
+    const dialog = await openSquad(alice, "Dave");
+    assert.ok((await dialog.innerText()).includes("תוצאת הקבוצה אינה מלאה."));
+    assert.equal(await dialog.getByRole("group", { name: /Player 31, .*— נקודות$/ }).count(), 1);
+    assert.equal(await dialog.getByRole("group", { name: /Player 1, .*0 נקודות$/ }).count(), 1);
+    assert.equal(await dialog.getByRole("group", { name: /Player 11, .*-3 נקודות$/ }).count(), 1);
+    await dialog.getByRole("button", { name: "סגירה", exact: true }).click();
+  });
+
+  await check("historical failures keep squads hidden and explicit retries reauthorize against the backend", async () => {
+    let fail = true;
+    const pattern = `**/members/${bobMember}/rounds/802/squad?season_id=77`;
+    await alice.route(pattern, async (route) => {
+      if (fail) await route.fulfill({ status: 503, contentType: "application/json",
+        body: JSON.stringify({ detail: { code: "squad_unavailable", message: "לא ניתן לאמת כרגע את ההרכב השמור למחזור." } }) });
+      else await route.continue();
+    });
+    await alice.getByRole("table", { name: "טבלת הדירוג", exact: true }).getByRole("row").filter({ hasText: "Bob" })
+      .getByRole("button", { name: /^צפייה בהרכב של / }).click();
+    const dialog = alice.getByRole("dialog", { name: "הרכב משתתף למחזור", exact: true });
+    const retry = dialog.getByRole("button", { name: "ניסיון טעינה נוסף", exact: true });
+    await retry.waitFor();
+    assert.equal(await dialog.getByRole("article", { name: "הרכב שמור למחזור", exact: true }).count(), 0);
+    fail = false;
+    await retry.click();
+    await dialog.getByRole("article", { name: "הרכב שמור למחזור", exact: true }).waitFor();
+    await dialog.getByRole("button", { name: "סגירה", exact: true }).click();
+    await alice.unroute(pattern);
+  });
+
+  await check("late historical responses cannot reopen a closed viewer or replace a new member selection", async () => {
+    let release, started, completed;
+    const gate = new Promise((resolve) => { release = resolve; });
+    const requested = new Promise((resolve) => { started = resolve; });
+    const finished = new Promise((resolve) => { completed = resolve; });
+    const pattern = `**/members/${bobMember}/rounds/802/squad?season_id=77`;
+    await alice.route(pattern, async (route) => {
+      const response = await route.fetch();
+      started();
+      await gate;
+      await route.fulfill({ response });
+      completed();
+    });
+    await alice.getByRole("table", { name: "טבלת הדירוג", exact: true }).getByRole("row").filter({ hasText: "Bob" })
+      .getByRole("button", { name: /^צפייה בהרכב של / }).click();
+    await bounded(requested);
+    await alice.getByRole("dialog", { name: "הרכב משתתף למחזור", exact: true }).getByRole("button", { name: "סגירה", exact: true }).click();
+    const next = await openSquad(alice, "Carol");
+    release();
+    await bounded(finished);
+    assert.ok((await next.innerText()).includes("3-5-2"));
+    assert.ok(!(await next.innerText()).includes("כוכבי הדרום"));
+    await next.getByRole("button", { name: "סגירה", exact: true }).click();
+    await alice.unroute(pattern);
+  });
+
   await check("late round responses cannot replace a newer selection", async () => {
     let release, started, completed;
     const gate = new Promise((resolve) => { release = resolve; });
@@ -212,6 +336,8 @@ try {
     await retry.click();
     const entries = await assertServerRows(alice, leagueId, 803);
     assert.ok(entries.every((entry) => entry.points === null && entry.rank === null));
+    assert.equal(await alice.getByRole("table", { name: "טבלת הדירוג", exact: true })
+      .getByRole("button", { name: /^צפייה בהרכב של / }).count(), 0, "Unlocked squad actions must be hidden");
     await alice.unroute(pattern);
   });
 
@@ -250,15 +376,19 @@ try {
     await bob.getByText("ההצטרפות לליגה הושלמה.", { exact: true }).waitFor();
     const again = await assertServerRows(bob, leagueId);
     assert.equal(again.find((entry) => entry.manager_name === "Bob").points, 24);
+    const privateView = await openSquad(bob, "Alice", "801");
     await alice.getByRole("button", { name: "רענון פרטי הליגה", exact: true }).click();
     const remove = alice.getByRole("button", { name: "הסרת כוכבי הדרום", exact: true });
     await remove.click();
     await alice.getByText(/לאחר ההסרה לא ניתן להצטרף מחדש לליגה/).waitFor();
     await alice.getByRole("button", { name: "אישור הפעולה", exact: true }).click();
     await alice.getByText("המשתתף הוסר מהליגה.", { exact: true }).waitFor();
-    await bob.getByRole("button", { name: "רענון הטבלה", exact: true }).click();
+    await privateView.getByRole("button", { name: "בדיקה מחדש", exact: true }).click();
     await bob.getByText("הליגה או החברות בה אינן זמינות עוד.", { exact: true }).waitFor();
     assert.equal(await bob.getByRole("region", { name: "פרטי הליגה", exact: true }).count(), 0);
+    assert.equal(await bob.getByRole("dialog", { name: "הרכב משתתף למחזור", exact: true }).count(), 0);
+    assert.equal((await api(bob, historicalUrl(aliceMember, 801))).status, 404);
+    assert.equal((await api(alice, historicalUrl(bobMember, 801))).status, 404);
     await bob.getByRole("button", { name: "הצטרפות לליגה", exact: true }).click();
     await bob.getByLabel("קוד הזמנה", { exact: true }).fill(new URL(invite).hash.slice(6));
     await bob.getByRole("button", { name: "אישור הצטרפות", exact: true }).click();
@@ -272,6 +402,7 @@ try {
     await signIn(page, "Carol");
     await openFixtureLeague(page);
     await assertServerRows(page, leagueId);
+    await openSquad(page, "Alice", "801");
     const other = await page.context().newPage();
     other.setDefaultTimeout(20000);
     other.on("pageerror", (error) => pageErrors.push(error.message));
@@ -286,6 +417,7 @@ try {
     await page.getByText("עדיין אין לכם ליגות. צרו ליגה פרטית או הצטרפו באמצעות הזמנה.", { exact: true }).waitFor();
     assert.equal(await page.getByRole("region", { name: "פרטי הליגה", exact: true }).count(), 0);
     assert.equal(await page.getByRole("table", { name: "טבלת הדירוג", exact: true }).count(), 0);
+    assert.equal(await page.getByRole("dialog", { name: "הרכב משתתף למחזור", exact: true }).count(), 0);
   });
 
   await check("ambiguous create retry reuses one intent and creates one league", async () => {

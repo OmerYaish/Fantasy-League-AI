@@ -77,4 +77,15 @@ describe("server-ranked league standings presentation", () => {
     expect(html).toContain("שם המנהל אינו זמין");
     expect(html).not.toContain("<script>");
   });
+
+  it.each([
+    ["scored", true], ["in_progress", true], ["awaiting_score", true], ["incomplete", true],
+    ["upcoming", false], ["not_entered", false], ["unavailable", false],
+  ] satisfies [RoundScoreState, boolean][])("offers historical squad viewing only with server-verified eligibility: %s", (state, viewable) => {
+    const html = renderToStaticMarkup(createElement(StandingsTable, {
+      entries: [entry("member", { rounds: [{ round_id: 801, round_index: 1, state, points: null }] })],
+      roundId: 801, onViewSquad: () => {},
+    }));
+    expect(html.includes('aria-label="צפייה בהרכב של member"')).toBe(viewable);
+  });
 });

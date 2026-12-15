@@ -80,4 +80,22 @@ describe("private league HTTP client", () => {
       ["/api/leagues/league-id/members/me", "DELETE", undefined],
     ]);
   });
+
+  it("requests only the selected league membership, season and historical round without writes", async () => {
+    const fetch = vi.fn().mockResolvedValue(Response.json({ round_id: 801 }));
+    const controller = new AbortController();
+    await leagueClient(fetch).squad("league/id", "member/id", 77, 801, controller.signal);
+    expect(fetch).toHaveBeenCalledWith(
+      "/api/leagues/league%2Fid/members/member%2Fid/rounds/801/squad?season_id=77",
+      { credentials: "same-origin", cache: "no-store", signal: controller.signal },
+    );
+  });
+
+  it.each([
+    [423, "round_unlocked"], [404, "member_not_found"], [404, "squad_not_entered"], [503, "squad_unavailable"],
+  ])("preserves historical squad denial %s / %s without a fallback request", async (status, code) => {
+    const fetch = vi.fn().mockResolvedValue(Response.json({ detail: { code, message: "ההרכב אינו זמין" } }, { status }));
+    await expect(leagueClient(fetch).squad("league", "member", 77, 801)).rejects.toMatchObject({ status, code });
+    expect(fetch).toHaveBeenCalledTimes(1);
+  });
 });

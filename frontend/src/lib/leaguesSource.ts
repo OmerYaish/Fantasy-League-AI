@@ -1,4 +1,5 @@
 import { normalizeInviteCode, normalizeText } from "./leagues";
+import type { Position, Team } from "./types";
 
 export interface PrivateLeague {
   id: string;
@@ -56,6 +57,42 @@ export interface LeagueStandingsDto {
   entries: LeagueStanding[];
 }
 
+export interface LeagueSquadPlayer {
+  id: number;
+  name: string | null;
+  team_id: number | null;
+  image_url: string | null;
+  portrait_url: string | null;
+  metadata_available: boolean;
+}
+export interface LeagueSquadDto {
+  league_id: string;
+  member_id: string;
+  season_id: number;
+  round_id: number;
+  round_index: number | null;
+  server_time: string;
+  locked_at: string;
+  carried_from_round_id: number | null;
+  team_name: string | null;
+  manager_name: string | null;
+  is_current_user: boolean;
+  formation: string;
+  squad: {
+    starters: Record<Position, number[]>;
+    bench: Record<Position, number | null>;
+    captain_id: number;
+    vice_captain_id: number;
+  };
+  players: LeagueSquadPlayer[];
+  clubs: Team[];
+  result: {
+    state: "scored" | "incomplete" | "unavailable" | "not_scored";
+    total_points: number | null;
+    players: { player_id: number; official_points: number | null; contribution: number | null }[];
+  };
+}
+
 export class LeagueApiError extends Error {
   constructor(message: string, readonly status: number | null, readonly code: string | null = null) {
     super(message);
@@ -100,6 +137,8 @@ export function leagueClient(fetchImpl: Fetch = fetch) {
     details: (leagueId: string, signal?: AbortSignal) => request<LeagueDetailsDto>(`/leagues/${id(leagueId)}`, { signal }),
     standings: (leagueId: string, roundId: number | null = null, signal?: AbortSignal) => request<LeagueStandingsDto>(
       `/leagues/${id(leagueId)}${roundId === null ? "" : `/rounds/${roundId}`}/standings`, { signal }),
+    squad: (leagueId: string, memberId: string, seasonId: number, roundId: number, signal?: AbortSignal) => request<LeagueSquadDto>(
+      `/leagues/${id(leagueId)}/members/${id(memberId)}/rounds/${roundId}/squad?season_id=${seasonId}`, { signal }),
     leave: (leagueId: string, signal?: AbortSignal) => request<void>(`/leagues/${id(leagueId)}/members/me`, { method: "DELETE", signal }),
     remove: (leagueId: string, memberId: string, signal?: AbortSignal) => request<void>(`/leagues/${id(leagueId)}/members/${id(memberId)}`, { method: "DELETE", signal }),
   };

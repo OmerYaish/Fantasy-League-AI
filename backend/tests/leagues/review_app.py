@@ -33,7 +33,7 @@ from app.services.round_entries import squad_for_round
 from app.services.squad_window import matchday_schedule
 from tests.auth.google_fake import CLIENT_ID, CLIENT_SECRET, claims, make_key, sign
 from tests.leagues.db import LeagueDatabase
-from tests.teams.data import LEAGUE, SEASON_ID, league_fixtures, league_players, league_rounds, seed, squad
+from tests.teams.data import LEAGUE, SEASON_ID, league_fixtures, league_players, league_rounds, seed, squad, swap
 from tests.teams.test_round_entries import lock
 
 ORIGIN = "http://localhost:3001"
@@ -102,22 +102,45 @@ def fixture_database():
             continue
         deadline = (lock(0) + shift).astimezone(UTC).replace(tzinfo=None)
         committed = deadline - timedelta(days=2)
+        historical = squad() if account != "carol" else squad(
+            starters={"GK": [1], "DEF": [10, 11, 12], "MID": [20, 21, 22, 23, 25], "FWD": [30, 31]},
+            bench={"GK": 2, "DEF": 13, "MID": 24, "FWD": 32})
         doc = {"_id": ObjectId(), "user_id": uid, "season_id": SEASON_ID, "name": team_name,
-               "squad": squad(), "version": 1, "created_at": committed, "updated_at": committed,
+               "squad": historical, "version": 1, "created_at": committed, "updated_at": committed,
                "committed_at": committed, "rounds": {str(LEAGUE[0]): {
-                   "squad": squad(), "version": 1, "committed_at": committed, "deadline": deadline, "source": "save"}}}
+                   "squad": historical, "version": 1, "committed_at": committed, "deadline": deadline, "source": "save"}}}
         db["fantasy_teams"].docs.append(doc)
         teams[account] = doc
+        if account == "bob":
+            # A different, editable next-round lineup must never leak through the historical API.
+            editable = swap(squad(captain_id=31), 11, 15)
+            next_deadline = (lock(2) + shift).astimezone(UTC).replace(tzinfo=None)
+            doc.update(squad=editable, version=2, committed_at=now.replace(tzinfo=None))
+            doc["rounds"][str(LEAGUE[2])] = {
+                "squad": editable, "version": 2, "committed_at": now.replace(tzinfo=None),
+                "deadline": next_deadline, "source": "save"}
     schedule = matchday_schedule(rounds, fixtures, now)[0]
     for account, totals in {"alice": (18, 6), "bob": (12, 12), "carol": (0, -3), "dave": (20, None)}.items():
         doc = teams[account]
         for index, total in enumerate(totals):
             rid = LEAGUE[index]
             entry = squad_for_round(TeamRecord.from_doc(doc), schedule, rid)
+            personal = {1: 0, 11: -3, 30: 3, 31: total - 3 if total is not None else None}
+            lines = []
+            for role, positions in (("starter", entry.squad["starters"]),
+                                    ("bench", {p: [pid] for p, pid in entry.squad["bench"].items()})):
+                for position, ids in positions.items():
+                    for pid in ids:
+                        official = personal.get(pid, 0)
+                        contribution = None if total is None else 0
+                        if total is not None and role == "starter":
+                            contribution = official * (2 if pid == 30 else 1)
+                        lines.append({"player_id": pid, "position": position, "role": role,
+                                      "official_points": official, "contribution": contribution})
             db["matchday_results"].docs.append({
                 "user_id": users[account], "team_id": doc["_id"], "season_id": SEASON_ID,
                 "round_id": rid, "round_index": index + 1, "status": "incomplete" if total is None else "final",
-                "total": total, "revision": 1, "computed_at": now, "players": [],
+                "total": total, "revision": 1, "computed_at": now, "players": lines,
                 "entry": {"round_id": entry.entry_round_id, "version": entry.team_version,
                           "squad_hash": canonical_sha256(entry.squad), "committed_at": entry.committed_at,
                           "carried_forward": entry.entry_round_id != rid},

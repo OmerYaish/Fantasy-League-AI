@@ -6,7 +6,21 @@ import { standingsRounds } from "@/lib/leagueStandings";
 import { LeagueApiError, leaguesApi, type LeagueStandingsDto } from "@/lib/leaguesSource";
 
 import LeagueRead from "./LeagueRead";
+import MemberSquad from "./MemberSquad";
 import StandingsTable from "./StandingsTable";
+
+function RoundTable({ data, onExpired, onRevoked }: {
+  data: LeagueStandingsDto & { round_id: number }; onExpired: () => void; onRevoked: () => void;
+}) {
+  const [memberId, setMemberId] = useState<string | null>(null);
+  return (
+    <>
+      <StandingsTable entries={data.entries} roundId={data.round_id} onViewSquad={(entry) => setMemberId(entry.member_id)} />
+      {memberId && <MemberSquad key={memberId} leagueId={data.league_id} memberId={memberId} seasonId={data.season_id}
+        roundId={data.round_id} onClose={() => setMemberId(null)} onExpired={onExpired} onRevoked={onRevoked} />}
+    </>
+  );
+}
 
 function StandingsRead({ leagueId, seasonId, roundId, onExpired, onRevoked, children }: {
   leagueId: string; seasonId: number; roundId: number | null;
@@ -54,9 +68,10 @@ export default function LeagueStandings({ leagueId, seasonId, onExpired, onRevok
                 <p className="notice notice-warn">פרטי המחזור שנבחר אינם זמינים. בחרו תצוגה אחרת.</p>
               ) : (
                 <StandingsRead key={roundId} leagueId={leagueId} seasonId={seasonId} roundId={roundId} onExpired={onExpired} onRevoked={onRevoked}>
-                  {(data) => <StandingsTable entries={data.entries} roundId={roundId} />}
+                  {(data) => <RoundTable data={{ ...data, round_id: roundId }} onExpired={onExpired} onRevoked={onRevoked} />}
                 </StandingsRead>
               )}
+              <p className="text-xs text-ink-300">בחרו מחזור ולחצו על שם קבוצה כדי לצפות בהרכב שמור. רק הרכבים ממחזורים שננעלו זמינים לצפייה.</p>
               <p className="text-xs leading-relaxed text-ink-300">הנקודות והמיקומים מגיעים מתוצאות הקבוצות השמורות בשרת. נתון חסר אינו אפס. תוצאות קודמות של קבוצה זכאית נספרות גם בהצטרפות מאוחרת.</p>
             </div>
           );

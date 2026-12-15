@@ -1,31 +1,21 @@
 ﻿import { POSITION_LABEL } from "@/lib/format";
-import { type SlotTarget, type Squad } from "@/lib/lineup";
+import { type Squad } from "@/lib/lineup";
 import { POSITIONS, type Player, type Team } from "@/lib/types";
 
 import EmptySlot from "./EmptySlot";
-import PlayerCard from "./PlayerCard";
-import { roleOf } from "./Pitch";
+import PlayerCard, { type CardInteraction, type SquadCardPlayer } from "./PlayerCard";
+import { roleOf, type SquadInteraction } from "./Pitch";
 
 /** The dugout along the pitch's edge: always exactly one substitute per position. */
-export default function Bench({
-  squad,
-  players,
-  clubs,
-  pointsFor,
-  onSelectPlayer,
-  onRemovePlayer,
-  editable,
-  onAddSlot,
-}: {
+export default function Bench<P extends SquadCardPlayer = Player>(props: {
   squad: Squad;
-  players: Map<number, Player>;
+  players: Map<number, P>;
   clubs: Map<number, Team>;
-  pointsFor: (player: Player) => number | null;
-  onSelectPlayer: (playerId: number) => void;
-  onRemovePlayer: (playerId: number) => void;
-  editable: boolean;
-  onAddSlot: (target: SlotTarget) => void;
-}) {
+  pointsFor: (player: P) => number | null;
+} & SquadInteraction) {
+  const { squad, players, clubs, pointsFor } = props;
+  const controls: CardInteraction = props.readOnly ? { readOnly: true }
+    : { onSelect: props.onSelectPlayer, onRemove: props.editable ? props.onRemovePlayer : undefined };
   return (
     <section aria-labelledby="bench-title" className="relative border-t-2 border-grass-900 bg-ink-850 px-2 pb-5 pt-4 sm:px-6">
       <div className="relative mb-3 flex items-baseline justify-between px-1">
@@ -44,15 +34,14 @@ export default function Bench({
               {player ? (
                 <PlayerCard
                   player={player}
-                  club={clubs.get(player.team_id)}
+                  club={player.team_id === null ? undefined : clubs.get(player.team_id)}
                   points={pointsFor(player)}
                   role={roleOf(squad, player.id)}
-                  onSelect={onSelectPlayer}
-                  onRemove={editable ? onRemovePlayer : undefined}
+                  {...controls}
                 />
-              ) : (
-                <EmptySlot label={POSITION_LABEL[position]} showLabel={false} disabled={!editable} onAdd={() => onAddSlot({ kind: "bench", position })} />
-              )}
+              ) : !props.readOnly ? (
+                <EmptySlot label={POSITION_LABEL[position]} showLabel={false} disabled={!props.editable} onAdd={() => props.onAddSlot({ kind: "bench", position })} />
+              ) : null}
             </div>
           );
         })}
