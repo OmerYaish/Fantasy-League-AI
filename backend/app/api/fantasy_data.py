@@ -11,7 +11,7 @@ from app.services.portraits import PortraitStore
 from app.services.sport5_selection import SelectionUnavailable
 
 router = APIRouter()
-portrait_store = PortraitStore(settings.uefa_portraits_dir, settings.uefa_portraits_enabled)
+portrait_store = PortraitStore(settings.uefa_portraits_dir, settings.portraits_enabled)
 
 
 def get_queries(request: Request) -> FantasyQueries:

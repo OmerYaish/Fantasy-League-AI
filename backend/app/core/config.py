@@ -24,7 +24,9 @@ class Settings(BaseSettings):
     mongodb_database: str = "fantasy_league"
     mongodb_timeout_ms: int = 5000
     # Build the upcoming matchday's recommendation predictions in the background at startup (read-only).
-    recommendations_warm_up: bool = True
+    # Default: on, except on Vercel, where an instance may be frozen after each response and every cold start
+    # would spend CPU on a build no request asked for; there the first request builds (and caches) instead.
+    recommendations_warm_up: bool | None = None
 
     # Google sign-in (OpenID Connect). The client secret and session secret stay server-side; sign-in is
     # refused until all three of google_client_id, google_client_secret and session_secret are set.
@@ -37,8 +39,29 @@ class Settings(BaseSettings):
     cookie_secure: bool | None = None  # default: true when app_base_url is https
 
     # Local-only UEFA portraits (python -m app.cli sync-portraits); served only when the mapping file exists.
-    uefa_portraits_enabled: bool = True
+    # UEFA's terms allow personal viewing only, so a hosted deployment never serves them: the default is off on
+    # Vercel (and the mapping file is excluded from the Vercel bundle as well).
+    uefa_portraits_enabled: bool | None = None
     uefa_portraits_dir: Path = Path(__file__).resolve().parents[2] / "data" / "uefa" / "player_portraits"
+
+    # Shared, MongoDB-backed request limits for abuse-prone endpoints (see app/api/rate_limit.py).
+    # Default: on when running on Vercel, off locally.
+    rate_limits_enabled: bool | None = None
+
+    # Set to "1" by Vercel in builds and functions; never set it locally.
+    vercel: str | None = None
+
+    @property
+    def on_vercel(self) -> bool:
+        return self.vercel == "1"
+
+    @property
+    def portraits_enabled(self) -> bool:
+        return self.uefa_portraits_enabled if self.uefa_portraits_enabled is not None else not self.on_vercel
+
+    @property
+    def warm_up_recommendations(self) -> bool:
+        return self.recommendations_warm_up if self.recommendations_warm_up is not None else not self.on_vercel
 
 
 settings = Settings()

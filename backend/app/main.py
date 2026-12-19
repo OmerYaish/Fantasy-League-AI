@@ -27,7 +27,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     mongo = create_client(settings)
     app.state.db = None if mongo is None else mongo[settings.mongodb_database]
     # Recommended players: the upcoming matchday's predictions are built in the background (read-only).
-    warm_up = asyncio.create_task(warm_recommendations(app)) if settings.recommendations_warm_up else None
+    warm_up = asyncio.create_task(warm_recommendations(app)) if settings.warm_up_recommendations else None
     try:
         yield
     finally:
@@ -38,7 +38,26 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
 
 
 install_access_log_redaction()  # no OAuth code or state from the sign-in callback in access logs
-app = FastAPI(title=settings.app_name, lifespan=lifespan)
+# The interactive API docs are a local development aid; a hosted deployment does not publish them.
+_docs = {} if not settings.on_vercel else {"docs_url": None, "redoc_url": None, "openapi_url": None}
+app = FastAPI(title=settings.app_name, lifespan=lifespan, **_docs)
+
+# Sent with every API response (the Next.js app sets the same headers on its pages). The hosted site is a
+# temporary, unlisted evaluation site, so nothing it serves should be indexed.
+SECURITY_HEADERS = {
+    "X-Content-Type-Options": "nosniff",
+    "X-Frame-Options": "DENY",
+    "Referrer-Policy": "strict-origin-when-cross-origin",
+    "X-Robots-Tag": "noindex, nofollow",
+}
+
+
+@app.middleware("http")
+async def security_headers(request: Request, call_next):
+    response = await call_next(request)
+    for name, value in SECURITY_HEADERS.items():
+        response.headers.setdefault(name, value)
+    return response
 
 app.add_middleware(
     CORSMiddleware,

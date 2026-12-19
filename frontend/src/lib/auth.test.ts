@@ -67,6 +67,7 @@ describe("authentication errors", () => {
   it("maps callback error codes to Hebrew messages, unknown codes to a generic one", () => {
     expect(loginErrorMessage("cancelled")).toContain("בוטלה");
     expect(loginErrorMessage("unverified")).toContain("מאומתת");
+    expect(loginErrorMessage("rate_limited")).toContain("יותר מדי");
     expect(loginErrorMessage("something-else")).toBe(loginErrorMessage("failed"));
     expect(loginErrorMessage(null)).toBeNull();
   });

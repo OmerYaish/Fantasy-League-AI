@@ -122,9 +122,15 @@ try {
     })), shared.base);
     await page.getByRole("link", { name: "בניית קבוצה ושמירה", exact: true }).click();
     await page.getByRole("complementary", { name: "הזמנה לליגה", exact: true }).waitFor();
+    // A first save needs a permanent team name: saving stays disabled until one is entered.
+    const save = page.getByRole("button", { name: "שמירה", exact: true });
+    assert.equal(await save.isDisabled(), true);
+    await page.getByLabel("שם הקבוצה", { exact: true }).fill("קבוצת ההזמנה");
     const saved = page.waitForResponse((response) => response.request().method() === "PUT" && response.url().endsWith("/api/me/team"));
-    await page.getByRole("button", { name: "שמירה", exact: true }).click();
-    assert.equal((await saved).status(), 200);
+    await save.click();
+    const savedResponse = await saved;
+    assert.equal(savedResponse.status(), 200);
+    assert.equal((await savedResponse.json()).team.name, "קבוצת ההזמנה");
     await page.getByRole("link", { name: "חזרה להזמנה לליגה", exact: true }).click();
     await page.getByRole("button", { name: "פתיחת ההזמנה", exact: true }).click();
     assert.equal(joins, 1);

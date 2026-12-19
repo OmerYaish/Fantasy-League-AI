@@ -11,6 +11,7 @@ const assistant = Assistant({ variable: "--font-assistant", subsets: ["hebrew", 
 export const metadata: Metadata = {
   title: "Fantasy League AI · פנטזי ליגת האלופות",
   description: "משחק פנטזי עצמאי של ליגת האלופות: בניית סגל, העברות, משחקים, ליגות וחוקים.",
+  robots: { index: false, follow: false },
 };
 
 export const viewport: Viewport = {

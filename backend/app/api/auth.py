@@ -19,6 +19,7 @@ from fastapi.responses import JSONResponse, RedirectResponse, Response
 from pydantic import BaseModel
 from pymongo.errors import PyMongoError
 
+from app.api.rate_limit import AUTH_START, enforce, limit_settings
 from app.auth.config import (
     LOGIN_BINDING_COOKIE,
     LOGIN_BINDING_PATH,
@@ -151,10 +152,18 @@ def _clear_session_cookie(response: Response, config: AuthConfig | None) -> None
 
 # --- routes -------------------------------------------------------------------------------------------
 @router.get("/google/start", include_in_schema=False)
-async def google_start(config: Config, store: Store, oidc: Annotated[GoogleOIDC | None, Depends(get_oidc)], now: Now,
+async def google_start(request: Request, config: Config, store: Store,
+                       oidc: Annotated[GoogleOIDC | None, Depends(get_oidc)], now: Now,
+                       limits: Annotated[Settings, Depends(limit_settings)],
                        next: Annotated[str | None, Query(max_length=100)] = None) -> RedirectResponse:
     if config is None or store is None or oidc is None:
         return _login_error(config, "unavailable")
+    try:
+        await enforce(request, AUTH_START, limits)
+    except HTTPException as exc:
+        if exc.status_code != 429:
+            raise
+        return _login_error(config, "rate_limited")
     state, nonce, binding = new_token(), new_token(), new_token()
     code_verifier = secrets.token_urlsafe(64)  # 86 characters, within PKCE's 43-128
     try:

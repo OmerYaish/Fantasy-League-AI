@@ -67,7 +67,10 @@ export default function LoginPanel() {
           </a>
           <p className="mt-3 text-xs leading-relaxed text-ink-400">
             אנחנו מקבלים מ־Google רק את השם, כתובת האימייל ותמונת הפרופיל. אין גישה לג׳ימייל, לדרייב או ליומן, ואין
-            סיסמה נפרדת לאפליקציה.
+            סיסמה נפרדת לאפליקציה.{" "}
+            <Link href="/privacy" className="font-semibold text-spark-hi underline-offset-4 hover:underline">
+              מידע על פרטיות
+            </Link>
           </p>
         </div>
       )}

@@ -16,6 +16,8 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 from pymongo.errors import PyMongoError
 
 from app.api.auth import NO_STORE, CurrentUser, Now, SameOrigin, read_only_session
+from app.api.rate_limit import LEAGUE_CREATE, LEAGUE_JOIN, enforce, limit_settings
+from app.core.config import Settings
 from app.api.teams import Repo, current_season
 from app.core.database import DatabaseNotConfiguredError
 from app.repositories.leagues import CODE_ALPHABET, CODE_LENGTH, LeagueError, LeagueStore, object_id
@@ -86,6 +88,15 @@ def get_leagues(request: Request) -> LeagueStore:
 
 
 Leagues = Annotated[LeagueStore, Depends(get_leagues)]
+Limits = Annotated[Settings, Depends(limit_settings)]
+
+
+async def create_limit(request: Request, user: CurrentUser, limits: Limits) -> None:
+    await enforce(request, LEAGUE_CREATE, limits, f"user:{user.key}")
+
+
+async def join_limit(request: Request, user: CurrentUser, limits: Limits) -> None:
+    await enforce(request, LEAGUE_JOIN, limits, f"user:{user.key}")
 
 
 def _controls(value: str) -> bool:
@@ -144,7 +155,7 @@ async def my_leagues(user: CurrentUser, store: Leagues, repo: Repo, season_id: i
     return JSONResponse({"season_id": season, "leagues": [league_body(d, user.key) for d in await store.mine(user.key, season)]})
 
 
-@router.post("/leagues")
+@router.post("/leagues", dependencies=[Depends(create_limit)])
 async def create_league(body: CreateLeagueIn, user: CurrentUser, _: SameOrigin, store: Leagues, repo: Repo,
                         now: Now, idempotency_key: Annotated[UUID, Header()]) -> JSONResponse:
     season = await current_season(repo)
@@ -152,7 +163,7 @@ async def create_league(body: CreateLeagueIn, user: CurrentUser, _: SameOrigin, 
     return JSONResponse({"league": league_body(league, user.key)}, status_code=201 if created else 200)
 
 
-@router.post("/leagues/join")
+@router.post("/leagues/join", dependencies=[Depends(join_limit)])
 async def join_league(body: JoinLeagueIn, user: CurrentUser, _: SameOrigin, store: Leagues, repo: Repo,
                       now: Now) -> JSONResponse:
     league = await store.join(user.key, (await current_season(repo)).id, body.code, now)

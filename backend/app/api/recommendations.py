@@ -16,14 +16,16 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from typing import Literal
+from typing import Annotated, Literal
 
-from fastapi import APIRouter, Request
+from fastapi import APIRouter, Depends, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict
 
 from app.api.auth import NO_STORE, Now
+from app.api.rate_limit import RECOMMENDATIONS, enforce, limit_settings
 from app.api.teams import Repo, current_season, feed_deadline
+from app.core.config import Settings
 from app.models.fantasy import PositionName
 from app.services.deadlines import DeadlineUnverifiable, RoundDeadline, season_round_deadline
 from app.services.player_recommendations import (MAX_RECOMMENDATIONS, Slot, SquadInputError, candidates_from,
@@ -80,7 +82,9 @@ def open_round(season, fixtures, now) -> RoundDeadline:
 
 
 @router.post("/recommendations")
-async def recommendations(body: RecommendationsIn, request: Request, repo: Repo, now: Now) -> JSONResponse:
+async def recommendations(body: RecommendationsIn, request: Request, repo: Repo, now: Now,
+                          limits: Annotated[Settings, Depends(limit_settings)]) -> JSONResponse:
+    await enforce(request, RECOMMENDATIONS, limits)
     season = await current_season(repo)
     try:
         deadline = open_round(season, await repo.fixtures(season.id), now)

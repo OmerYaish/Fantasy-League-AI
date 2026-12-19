@@ -4,7 +4,8 @@
 
 Local, standalone UEFA Champions League fantasy football app built on public Sport5 fantasy data:
 squad building, Sport5-equivalent scoring, match results and league screens, with a Hebrew (RTL) UI.
-It runs locally only; there are no user accounts and nothing is deployed.
+It runs locally, and can be hosted temporarily on Vercel for academic evaluation (see
+`docs/deployment-vercel.md`).
 
 The prediction research backend estimates each player's Sport5 fantasy points for the **next
 Champions League matchday only**. Four approaches are implemented and evaluated; none is a proven
@@ -59,7 +60,7 @@ are not implemented yet.
   rule as the player API and squad saves, and must refuse new picks while the selection is unavailable)
 - Rules still to be decided: captain/vice-captain multiplier, chip effects, extra-transfer penalties,
   tie-breakers
-- Deployment
+- Deployment: a temporary Vercel Hobby setup is prepared in `docs/deployment-vercel.md`
 
 ## Repository layout
 
@@ -419,8 +420,9 @@ database, scraping it or framing it, so this is a local prototype: it stores no 
 from Sport5 player ids to UEFA's own portrait URLs, and the browser loads the photos from UEFA's CDN. The
 current mapping, `backend/data/uefa/player_portraits/season_12.json`, is kept in this private repository
 so portraits work right after cloning, with no sync (the backend reads it on first use). Repository
-privacy is not permission to redistribute UEFA content: do not deploy the app or publish the repository
-or the file. Missing or outdated URLs fall back to the Sport5 photo, then the silhouette.
+privacy is not permission to redistribute UEFA content: never enable portraits on a hosted deployment (they
+are off by default on Vercel, and the mapping file is left out of the Vercel bundle), and do not publish the
+repository or the file. Missing or outdated URLs fall back to the Sport5 photo, then the silhouette.
 Players are matched club by club (the curated club mapping above) on a Hebrew/Latin phonetic name match,
 corroborated by season minutes, goals and assists and by position; uncertain players get no portrait and
 keep the Sport5 photo, then the silhouette. `--check-images` checks each matched URL (one small request
