@@ -38,10 +38,28 @@ on every plan including Hobby):
   that builds the predictions publishes them to the `recommendation_prediction_cache` collection, and every other
   instance reads them in about 0.1 s instead of building. Only the squad-independent table (player id -> expected
   points of the selected model) is shared; every request still filters and ranks its own draft and slot. A table
-  is reused only for the same round, deadline, pool capture, selection snapshot and model configuration, for at
-  most 6 hours and never after the deadline. Concurrent instances wait for one build (a lease document), a failed
-  build is shared for 5 minutes, and documents expire through a TTL index. Turning it on lets the API write that
-  one collection (one table per round and inputs, at most every 6 hours, plus a short-lived lease).
+  is reused only for the same round, deadline, pool capture, selection snapshot and model configuration, and
+  never after the deadline. For 6 hours it is used as is. After that it stays valid until the deadline only if,
+  when it was built, every earlier match had finished (so time alone cannot change the training data), and an
+  input stamp still matches: the document count, newest `synced_at` and newest `_id` of every collection the
+  build reads, re-checked at most every 5 minutes (about 0.6 s; up to about 4 s on a fresh connection). Any sync,
+  dataset build or pool capture changes the stamp, and the next request rebuilds. Concurrent instances wait for
+  one build (a lease document), a failed build is shared for 5 minutes, and documents expire through a TTL index.
+  Turning it on lets the API write that one collection (one table per round and inputs, plus a short-lived lease).
+- Prepare the table before an evaluation session, from a computer with the production `MONGODB_URI` in
+  `backend/.env` (the cache must be on in Vercel for the site to read it):
+
+  ```powershell
+  cd backend
+  .venv\Scripts\python -m app.cli precompute-recommendations
+  .venv\Scripts\python -m app.cli precompute-recommendations --publish
+  ```
+
+  The first is a dry run: it builds the table in memory (about 30 s) and writes nothing. `--publish` runs the
+  endpoint's own path (same gate, key, lease and builder) and writes only `recommendation_prediction_cache`; it
+  reads the document back and fails unless it matches. It refuses outside an open transfer window or without an
+  approved selection, and does not rebuild a table that is already published and valid. After that, the first
+  request on a new instance takes about 3 s (measured locally against Atlas) instead of about 30–45 s.
 - Rate limits are on, counted in the `rate_limits` collection, which a TTL index (created on first use) cleans
   up automatically. Callers are stored only as keyed hashes:
 
@@ -140,10 +158,10 @@ Then test authentication and leagues with two Google accounts (the second can be
 5. Sign in with Google: you return to the site, signed in. The `fl_session` cookie is `HttpOnly`, `Secure` and
    `SameSite=Lax`.
 6. Build a squad and save it: the first save asks for a team name, which is permanent.
-7. Open recommendations for an empty position. The first request after a deployment (and, without the shared
-   cache, the first on each new instance) can take about a minute; with the shared cache, open them once
-   before an evaluation session so the table is ready for everyone;
-   later ones about a second.
+7. Open recommendations for an empty position. Without a prepared table, the first request after a deployment
+   (and, without the shared cache, the first on each new instance) can take about a minute; with the shared
+   cache, run `precompute-recommendations --publish` (or open them once) before an evaluation session so the
+   table is ready for everyone; later ones about a second.
 8. Create a private league and copy its invitation link.
 9. With the second account, open the link, sign in, save a named squad and join the league.
 10. Both accounts see the league standings, and player and captain points match the official rules.

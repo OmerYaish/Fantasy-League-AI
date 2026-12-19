@@ -24,6 +24,9 @@
     python -m app.cli migrate-round-entries [--dry-run]
                                       one-off: record the per-round entry of teams saved before Step 17D.5
                                       (guarded, idempotent); --dry-run lists exactly what would be written
+    python -m app.cli precompute-recommendations [--publish]
+                                      build the upcoming matchday's recommendation predictions (read-only dry
+                                      run; --publish stores them in recommendation_prediction_cache only)
     python -m app.cli rounds-check    read-only: verify the matchday schedule against Sport5's deadline and
                                       report rounds whose stage-transition rules are unverified
 """
@@ -447,6 +450,37 @@ def _connect(action: str):
         return None, f"{action} not run: cannot set up the database connection ({type(exc).__name__}); safe to re-run."
 
 
+async def run_precompute_recommendations(publish: bool) -> int:
+    """Builds the upcoming matchday's recommendation predictions; with publish, stores them for every instance.
+    Writes only the recommendation_prediction_cache collection, and only with --publish."""
+    from app.services.recommendation_precompute import PrecomputeRefused, precompute
+
+    mongo, failure = _connect("Precompute")
+    if failure:
+        print(failure, file=sys.stderr)
+        return 1
+    if mongo is None:
+        print("MONGODB_URI is not set (see backend/.env.example).", file=sys.stderr)
+        return 2
+    mode = "PUBLISH to recommendation_prediction_cache" if publish else "DRY RUN (nothing is written)"
+    print(f"Recommendation predictions, database {settings.mongodb_database!r}: {mode}")
+    try:
+        report = await precompute(mongo[settings.mongodb_database], now_utc(), publish)
+    except PrecomputeRefused as exc:
+        print(f"Not prepared: {exc.reason}", file=sys.stderr)
+        return 1
+    except PyMongoError as exc:
+        print(f"Not prepared: database error ({type(exc).__name__}); safe to re-run.", file=sys.stderr)
+        return 1
+    finally:
+        await mongo.close()
+    for name, value in report.items():
+        print(f"  {name}: {value}")
+    if not publish:
+        print("Nothing was written. Re-run with --publish to store this table for every server instance.")
+    return 0
+
+
 async def run_rounds_check() -> int:
     """Read-only: is the schedule verifiable against Sport5's deadline, and which rounds lack verified stage rules."""
     mongo, failure = _connect("Rounds check")
@@ -794,6 +828,10 @@ def main(argv: list[str] | None = None) -> int:
     mg = commands.add_parser("migrate-round-entries", help="record per-round entries of teams saved before Step 17D.5")
     mg.add_argument("--dry-run", action="store_true", help="list exactly what would be written; writes nothing")
     commands.add_parser("rounds-check", help="read-only: schedule verification and stage-rule readiness")
+    pc = commands.add_parser("precompute-recommendations",
+                             help="build the upcoming matchday's recommendation predictions (dry run unless --publish)")
+    pc.add_argument("--publish", action="store_true",
+                    help="store them in recommendation_prediction_cache (the only collection written)")
     rp = commands.add_parser("sync-round-points", help="copy Sport5's official player points and statistics for matchdays")
     rp.add_argument("--round", dest="rounds", type=int, action="append", required=True, help="round id (repeatable)")
     rp.add_argument("--dry-run", action="store_true", help="fetch and compare; write nothing (no detail requests by default)")
@@ -808,6 +846,8 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     if args.command == "migrate-round-entries":
         return asyncio.run(run_migrate_round_entries(args.dry_run))
+    if args.command == "precompute-recommendations":
+        return asyncio.run(run_precompute_recommendations(args.publish))
     if args.command == "rounds-check":
         return asyncio.run(run_rounds_check())
     if args.command == "sync-round-points":

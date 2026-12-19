@@ -1,6 +1,6 @@
 ﻿import Icon from "@/components/ui/Icon";
 
-import { SLOT_WIDTH } from "./PlayerCard";
+import { SLOT_ART, SLOT_WIDTH } from "./PlayerCard";
 
 /**
  * An empty shirt (original drawing): set-in sleeves, a V collar and a soft fold down the body, filled
@@ -60,14 +60,14 @@ export default function EmptySlot({
       aria-label={`הוספת ${label}${optional ? " (אופציונלי)" : ""}`}
       className={`group flex ${SLOT_WIDTH} flex-col items-center disabled:cursor-not-allowed disabled:opacity-40 ${optional ? "opacity-55 hover:opacity-100" : ""}`}
     >
-      <span className="relative aspect-[5/6] w-[80%] transition-transform duration-200 ease-out group-hover:-translate-y-0.5">
+      <span className={`relative aspect-[5/6] ${SLOT_ART.shirt} transition-transform duration-200 ease-out group-hover:-translate-y-0.5`}>
         <EmptyShirt />
-        <span className="absolute left-1/2 top-[56%] flex h-6 w-6 -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-full bg-royal-600 text-white shadow-[0_3px_10px_-2px_rgba(0,0,0,0.65)] ring-[1.5px] ring-white/85 transition-[transform,background-color] group-hover:scale-110 group-hover:bg-royal-500 group-disabled:bg-ink-600 sm:h-8 sm:w-8">
-          <Icon name="plus" className="h-3.5 w-3.5 sm:h-4 sm:w-4" />
+        <span className="absolute left-1/2 top-[56%] flex h-7 w-7 -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-full bg-royal-600 text-white shadow-[0_3px_10px_-2px_rgba(0,0,0,0.65)] ring-[1.5px] ring-white/85 transition-[transform,background-color] group-hover:scale-110 group-hover:bg-royal-500 group-disabled:bg-ink-600 sm:h-8 sm:w-8">
+          <Icon name="plus" className="h-4 w-4" />
         </span>
       </span>
       {showLabel && (
-        <span className="mt-1 text-2xs font-bold leading-tight text-white/85 [text-shadow:0_1px_3px_rgba(0,0,0,0.85)] sm:text-xs">{label}</span>
+        <span className="mt-1 text-xs font-bold leading-tight text-white/85 [text-shadow:0_1px_3px_rgba(0,0,0,0.85)] sm:text-xs">{label}</span>
       )}
     </button>
   );

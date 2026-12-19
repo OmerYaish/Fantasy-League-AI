@@ -96,7 +96,6 @@ export default function PlayerDetails({
             <dl className="shrink-0 border-e border-ink-700 bg-ink-900 px-3 py-2.5">
               <dt className="text-xs font-semibold text-ink-300">נקודות העונה</dt>
               <dd className="num mt-0.5 text-figure font-extrabold leading-none">{formatPlayerPoints(stats.official_points)}</dd>
-              <dd className="mt-1 text-2xs text-ink-400">לפי ספורט5</dd>
             </dl>
             <div className="flex min-w-0 items-center gap-3 px-3 py-2.5">
               {next && <Crest src={clubs.get(next.opponent_team_id)?.logo_url} size={36} />}

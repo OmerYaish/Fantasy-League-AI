@@ -224,10 +224,17 @@ class FakeCollection:
             self._replace(None, {"_id": self._next_id, **_bson(doc)})
             self._next_id += 1
 
-    async def find_one(self, query: dict[str, Any], sort: list[tuple[str, int]] | None = None) -> dict[str, Any] | None:
+    async def find_one(self, query: dict[str, Any], projection: dict[str, Any] | None = None,
+                       sort: list[tuple[str, int]] | None = None) -> dict[str, Any] | None:
+        """Like pymongo: the second positional argument is the projection."""
         self._database.check(self.name, "find_one")
-        docs = _sort([d for d in self.docs if _matches(d, _bson(query))], sort)
+        docs = self.find(query, projection, sort)._docs if projection else \
+            _sort([d for d in self.docs if _matches(d, _bson(query))], sort)
         return copy.deepcopy(docs[0]) if docs else None
+
+    async def estimated_document_count(self) -> int:
+        self._database.check(self.name, "estimated_document_count")
+        return len(self.docs)
 
     async def find_one_and_update(self, query: dict[str, Any], update: dict[str, Any], upsert: bool = False,
                                   return_document: Any = False) -> dict[str, Any] | None:

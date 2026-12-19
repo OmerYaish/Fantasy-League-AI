@@ -1,4 +1,4 @@
-"use client";
+﻿"use client";
 
 import { useEffect, useState } from "react";
 
@@ -14,10 +14,8 @@ import {
   type OfficialRoundDetail,
   type RoundOption,
   type Tone,
-  utcMs,
 } from "@/lib/officialPoints";
 import { formatPlayerPoints } from "@/lib/format";
-import { formatDateTime } from "@/lib/time";
 
 const TONE: Record<Tone, string> = { good: "text-pass", neutral: "text-ink-300", warn: "text-amber", muted: "text-ink-400" };
 const POINTS_TONE = { plus: "text-pass", minus: "text-foul", zero: "text-ink-300", unknown: "text-ink-400" } as const;
@@ -86,7 +84,7 @@ function Statistics({ stats }: { stats: OfficialRoundDetail["stats"] }) {
     <div>
       {rows.length > 0 && (
         <table className="w-full text-sm">
-          <caption className="sr-only">סטטיסטיקה ונקודות ספורט5 לפי קטגוריה</caption>
+          <caption className="sr-only">סטטיסטיקה ונקודות לפי קטגוריה</caption>
           <thead>
             <tr className="border-b border-ink-700 text-xs text-ink-300">
               <th scope="col" className="py-1.5 text-start font-semibold">קטגוריה</th>
@@ -120,7 +118,6 @@ function Statistics({ stats }: { stats: OfficialRoundDetail["stats"] }) {
 function Detail({ detail }: { detail: OfficialRoundDetail }) {
   const points = pointsView(detail);
   const who = participationView(detail);
-  const captured = utcMs(detail.captured_at);
 
   const pointsBlock = (
     <div className="min-w-[5.5rem] border-e border-ink-700 pe-4">
@@ -160,10 +157,6 @@ function Detail({ detail }: { detail: OfficialRoundDetail }) {
           </p>
         ),
       )}
-
-      <p className="text-xs text-ink-400">
-        מקור: ספורט5{captured !== null && <> · נקלט {formatDateTime(captured)}</>}
-      </p>
     </div>
   );
 }
@@ -185,7 +178,7 @@ export default function OfficialMatchday({ playerId }: { playerId: number }) {
   return (
     <section aria-labelledby={`official-${playerId}`} className="space-y-3">
       <h3 id={`official-${playerId}`} className="display text-lg">
-        נקודות ספורט5 לפי מחזור
+        נקודות לפי מחזור
       </h3>
 
       {(base.status === "loading" || base.status === "idle") && <div className="skeleton h-11" aria-busy="true" />}
@@ -193,7 +186,7 @@ export default function OfficialMatchday({ playerId }: { playerId: number }) {
         <div className="notice notice-error" role="alert">
           <Icon name="alert" className="mt-0.5 h-4 w-4 text-foul" />
           <span>
-            לא ניתן לטעון את נתוני ספורט5 הרשמיים.
+            לא ניתן לטעון את הנתונים הרשמיים.
             <button type="button" onClick={() => setAttempt((n) => n + 1)} className="ms-2 font-bold underline">
               נסה שוב
             </button>
@@ -202,7 +195,7 @@ export default function OfficialMatchday({ playerId }: { playerId: number }) {
       )}
       {base.status === "ready" && options.length === 0 && <p className="text-sm text-ink-300">אין עדיין מחזורים ששוחקו העונה.</p>}
       {base.status === "ready" && options.length > 0 && !options.some((o) => o.captured) && (
-        <p className="text-sm text-ink-300">ספורט5 עדיין לא מסר נקודות רשמיות לשחקן זה העונה.</p>
+        <p className="text-sm text-ink-300">הנקודות הרשמיות של שחקן זה לעונה טרם פורסמו.</p>
       )}
       {base.status === "ready" && round !== null && (
         <>

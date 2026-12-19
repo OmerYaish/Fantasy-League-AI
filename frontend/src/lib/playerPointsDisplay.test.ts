@@ -90,6 +90,17 @@ describe("player details hide unavailable statistics instead of explaining them"
     expect(source).toContain("if (!hasStats(stats)) return null;");
     expect(source).not.toMatch(/notice-info|dataNotes/);
   });
+
+  it("does not print the data source or when it was captured (the API still returns captured_at)", () => {
+    for (const file of ["OfficialMatchday.tsx", "PlayerDetails.tsx"]) {
+      const source = readFileSync(new URL(`../components/players/${file}`, import.meta.url), "utf-8");
+      // Rendered text only: code comments may still explain where the numbers come from.
+      const rendered = source.replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "");
+      expect(rendered, file).not.toMatch(/ספורט\s?5|Sport5|UEFA|מקור:|נקלט|captured_at/);
+    }
+    // The next match's kickoff (a real match date) is still shown.
+    expect(readFileSync(new URL("../components/players/PlayerDetails.tsx", import.meta.url), "utf-8")).toContain("formatDateTime(nextKickoff)");
+  });
 });
 
 describe("Add Player panel scrolling (structure; the behaviour itself is checked in a real browser)", () => {

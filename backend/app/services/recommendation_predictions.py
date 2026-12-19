@@ -25,10 +25,26 @@ sharing it changes no recommendation: every request still filters and ranks its 
 only under exactly the validity rules above (same inputs, model block, at most MAX_AGE old, before the deadline). A
 lease document makes one instance build while the others wait for its result; a failed build is shared as a failure
 for FAILURE_HOLD. Database errors in the shared cache never block a request: the instance builds on its own.
+
+Longer validity (InputStamps). Past MAX_AGE a table is still used, until its round's deadline, only when both hold:
+  - it was time-stable when built: every match kicking off before the target round's first kickoff had finished
+    (and its result delay passed), and no earlier round of the season had an unscheduled match, so the passage of
+    time alone cannot change which matchdays the model trains on;
+  - the input stamp recorded before the build still matches: per collection the build reads, the document count,
+    the newest `synced_at` and the newest `_id`. Every writer of those collections (syncs, dataset builds, pool
+    captures, migrations) inserts, deletes or re-stamps `synced_at`, so any write changes the stamp.
+An instance re-verifies the stamp of its table at least every STAMP_RECHECK (also within MAX_AGE), so it notices a
+changed input within that interval; a table whose inputs changed while it was being built is neither kept nor
+published. A table is therefore never used longer than before unless the
+inputs are shown to be unchanged. `python -m app.cli precompute-recommendations --publish` builds and publishes the
+table ahead of use through exactly this path.
 """
 from __future__ import annotations
 
 import asyncio
+import dataclasses
+import hashlib
+import json
 import logging
 import uuid
 from collections.abc import Awaitable, Callable
@@ -41,7 +57,7 @@ from pymongo.errors import DuplicateKeyError, PyMongoError
 
 from app.prediction.gradient_boosting import EXPERIMENTS as GB_EXPERIMENTS
 from app.prediction.historical_labels import BASE_MODEL, LABEL_POLICY, MODEL_ID
-from app.services.deadlines import RoundDeadline, from_mongo_utc
+from app.services.deadlines import RoundDeadline, from_mongo_utc, to_sport5_naive
 
 log = logging.getLogger(__name__)
 MAX_AGE = timedelta(hours=6)
@@ -74,6 +90,12 @@ class PredictionTable:
     config_fingerprint: str
     inputs_sha256: str
     values: dict[int, float] = field(repr=False)  # player id -> expected points (server-side only)
+    stamp: str = ""  # InputStamps.stamp() taken before the build ("" = unknown: MAX_AGE applies)
+    time_stable: bool = False  # InputStamps.time_stable() at build time
+
+    def extendable(self, key: SourceKey, now: datetime) -> bool:
+        """Past MAX_AGE, may this table still be used if its stamp still matches?"""
+        return self.key == key and now < key.deadline and self.time_stable and bool(self.stamp)
 
     def fresh(self, key: SourceKey, now: datetime) -> bool:
         return self.key == key and now - self.built_at <= MAX_AGE and now < key.deadline
@@ -119,11 +141,58 @@ async def source_key(db, season_id: int, deadline: RoundDeadline, selection_id: 
     return SourceKey(season_id, deadline.round_id, deadline.deadline, capture_id, selection_id)
 
 
+STAMP_COLLECTIONS = ("seasons", "rounds", "teams", "fixtures", "players", "player_match_stats", "fixture_results",
+                     "player_round_stats", "player_snapshots", "uefa_club_strength_preseason", "prediction_features",
+                     "prediction_targets", "pool_captures")
+STAMP_RECHECK = timedelta(minutes=5)
+
+
+class InputStamps:
+    """Cheap evidence that the build's inputs are unchanged (see the module docstring). Read-only."""
+
+    def __init__(self, db):
+        self._db = db
+
+    async def stamp(self) -> str:
+        async def one(name: str) -> list:
+            c = self._db[name]
+            count, newest, last = await asyncio.gather(
+                c.estimated_document_count(),
+                c.find_one({}, {"synced_at": 1}, sort=[("synced_at", -1)]),
+                c.find_one({}, {"_id": 1}, sort=[("_id", -1)]))
+            return [name, count, str((newest or {}).get("synced_at")), str((last or {}).get("_id"))]
+        parts = await asyncio.gather(*(one(name) for name in STAMP_COLLECTIONS))
+        return hashlib.sha256(json.dumps(parts).encode()).hexdigest()
+
+    async def time_stable(self, deadline: RoundDeadline, at: datetime) -> bool:
+        from app.prediction.backtest import RESULT_DELAY
+        fixtures = await self._db["fixtures"].find(
+            {}, {"season_id": 1, "round_id": 1, "kickoff": 1, "is_finished": 1, "_id": 0}).to_list()
+        target = [f["kickoff"] for f in fixtures
+                  if (f.get("season_id"), f.get("round_id")) == (deadline.season_id, deadline.round_id) and f.get("kickoff")]
+        if not target:
+            return False
+        cutoff, local = min(target), to_sport5_naive(at)
+        for f in fixtures:
+            if (f.get("season_id"), f.get("round_id")) == (deadline.season_id, deadline.round_id):
+                continue
+            kickoff = f.get("kickoff")
+            if kickoff is None:
+                if f.get("season_id") == deadline.season_id:
+                    return False  # an unscheduled match of an earlier round could complete it later
+                continue
+            if kickoff < cutoff and not (f.get("is_finished") and kickoff + RESULT_DELAY <= local):
+                return False
+        return True
+
+
 class PredictionCache:
     """One table per process; rebuilt when its inputs change. `builder(repo, deadline, now) -> payload`."""
 
-    def __init__(self, builder):
+    def __init__(self, builder, inputs: InputStamps | None = None):
         self._builder = builder
+        self._inputs = inputs
+        self._checked_at: datetime | None = None  # when the current table's stamp last matched (past MAX_AGE)
         self._table: PredictionTable | None = None
         self._failure: tuple[SourceKey, datetime, str] | None = None  # (inputs, when, reason) of the last failed build
         self._lock = asyncio.Lock()
@@ -137,22 +206,25 @@ class PredictionCache:
         if deadline.passed(now):
             raise PredictionsUnavailable("deadline_passed")
         table = self._table
-        if table is not None and table.fresh(key, now):
+        if table is not None and await self._valid(table, key, now):
             return table
         self._raise_recent_failure(key, now)
         async with self._lock:
             table = self._table
-            if table is not None and table.fresh(key, now):
+            if table is not None and await self._valid(table, key, now):
                 return table
             self._raise_recent_failure(key, now)  # the build this request waited for failed
             if shared is not None:
                 table = await shared.wait_or_claim(key, now)  # another instance's table, or None: build it here
                 if table is not None:
                     self._table, self._failure = table, None
+                    self._checked_at = now  # load() verified the stamp if the table is past MAX_AGE
                     return table
+            stamp, stable = await self._stamp_inputs(deadline, now)  # before the build reads anything
             try:
                 payload = await self._builder(repo, deadline, now)
-                self._table = table_from_payload(payload, key, now)
+                self._table = dataclasses.replace(table_from_payload(payload, key, now), stamp=stamp, time_stable=stable)
+                self._checked_at = now
             except Exception as exc:  # never served from another model or an old table
                 self._table = None
                 reason = exc.reason if isinstance(exc, PredictionsUnavailable) else "inference_failed"
@@ -162,9 +234,55 @@ class PredictionCache:
                     await shared.fail(key, reason)
                 raise PredictionsUnavailable(reason, type(exc).__name__) from exc
             self._failure = None
+            built = self._table
+            if not await self._unchanged_since(built):
+                # A sync or dataset write landed while building: serve this request, but keep and share nothing
+                # (the next request rebuilds from consistent inputs).
+                log.warning("recommendation inputs changed during the build; the table is not kept or shared")
+                self._table = None
+                if shared is not None:
+                    await shared.release(key)
+                return built
             if shared is not None:
-                await shared.publish(self._table)
-            return self._table
+                await shared.publish(built)
+            return built
+
+    async def _valid(self, table: PredictionTable, key: SourceKey, now: datetime) -> bool:
+        """MAX_AGE alone for a table without a stamp (as before). A stamped table is re-verified at least every
+        STAMP_RECHECK, also within MAX_AGE, so a changed input is noticed within that interval; past MAX_AGE it
+        stays valid only if it was time-stable when built."""
+        fresh = table.fresh(key, now)
+        if self._inputs is None or not table.stamp:
+            return fresh
+        if not (fresh or table.extendable(key, now)):
+            return False
+        if self._checked_at is not None and now - self._checked_at < STAMP_RECHECK:
+            return True
+        try:
+            same = await self._inputs.stamp() == table.stamp
+        except PyMongoError as exc:  # within MAX_AGE the previous rule still holds; past it, rebuild
+            log.warning("input stamp unavailable: %s", type(exc).__name__)
+            return fresh
+        if same:
+            self._checked_at = now
+        return same
+
+    async def _unchanged_since(self, table: PredictionTable) -> bool:
+        if self._inputs is None or not table.stamp:
+            return True  # nothing to compare: the MAX_AGE rule applies, as before
+        try:
+            return await self._inputs.stamp() == table.stamp
+        except PyMongoError:
+            return False
+
+    async def _stamp_inputs(self, deadline: RoundDeadline, now: datetime) -> tuple[str, bool]:
+        if self._inputs is None:
+            return "", False
+        try:
+            return await self._inputs.stamp(), await self._inputs.time_stable(deadline, now)
+        except PyMongoError as exc:
+            log.warning("input stamp unavailable, MAX_AGE applies: %s", type(exc).__name__)
+            return "", False
 
     def _raise_recent_failure(self, key: SourceKey, now: datetime) -> None:
         if self._failure is not None:
@@ -193,8 +311,11 @@ class SharedPredictions:
     a database error is logged and the caller carries on as if the cache were off."""
 
     def __init__(self, db, clock: Callable[[], datetime] = lambda: datetime.now(UTC),
-                 sleep: Callable[[float], Awaitable[Any]] = asyncio.sleep):
+                 sleep: Callable[[float], Awaitable[Any]] = asyncio.sleep, inputs: InputStamps | None = None,
+                 verify_always: bool = False):
         self._collection = db[SHARED_COLLECTION]
+        self._inputs = inputs
+        self._verify_always = verify_always  # the precompute command: never trust a published table unchecked
         self._clock = clock
         self._sleep = sleep
         self._owner = uuid.uuid4().hex  # this request's lease, if it gets one
@@ -221,8 +342,17 @@ class SharedPredictions:
         if not (same_inputs and same_model and built_at is not None and values):
             return None
         table = PredictionTable(key, built_at, MODEL_ID, doc["model_version"], doc["config_fingerprint"],
-                                doc.get("inputs_sha256", ""), values)
-        return table if table.fresh(key, now) and built_at <= now + POLL else None
+                                doc.get("inputs_sha256", ""), values, str(doc.get("stamp") or ""),
+                                doc.get("time_stable") is True)
+        if built_at > now + POLL:
+            return None
+        fresh = table.fresh(key, now)
+        if fresh and not (self._verify_always and self._inputs is not None):
+            return table
+        if self._inputs is not None and table.stamp and (fresh or table.extendable(key, now)) \
+                and await self._inputs.stamp() == table.stamp:
+            return table
+        return None
 
     async def _claim(self, key: SourceKey) -> tuple[bool, dict | None]:
         """Takes the build lease unless another live one exists: (True, None), or (False, that lease)."""
@@ -265,13 +395,21 @@ class SharedPredictions:
                "capture_id": key.capture_id, "selection_id": key.selection_id, "model_id": table.model_id,
                "model_version": table.model_version, "config_fingerprint": table.config_fingerprint,
                "inputs_sha256": table.inputs_sha256, "built_at": table.built_at,
-               "expires_at": min(table.built_at + MAX_AGE, key.deadline),
+               "stamp": table.stamp, "time_stable": table.time_stable,
+               "expires_at": key.deadline if table.time_stable and table.stamp else min(table.built_at + MAX_AGE, key.deadline),
                "values": [[pid, v] for pid, v in sorted(table.values.items())]}
         try:
             await self._collection.replace_one({"_id": shared_id(key)}, doc, upsert=True)
             await self._collection.delete_one({"_id": shared_id(key) + ":lease", "owner": self._owner})
         except PyMongoError as exc:
             log.warning("could not publish recommendation predictions: %s", type(exc).__name__)
+
+    async def release(self, key: SourceKey) -> None:
+        """Ends this request's lease without publishing (another instance may build at once)."""
+        try:
+            await self._collection.delete_one({"_id": shared_id(key) + ":lease", "owner": self._owner})
+        except PyMongoError as exc:
+            log.warning("could not release the recommendation build lease: %s", type(exc).__name__)
 
     async def fail(self, key: SourceKey, reason: str) -> None:
         """Turns this request's lease into a shared failure, so other instances wait out FAILURE_HOLD too."""

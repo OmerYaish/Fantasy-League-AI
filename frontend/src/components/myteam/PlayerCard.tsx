@@ -8,8 +8,14 @@ export type SquadCardPlayer = Pick<Player, "id" | "name" | "image_url" | "portra
 export type CardInteraction = { readOnly: true; onSelect?: never; onRemove?: never }
   | { readOnly?: false; onSelect: (playerId: number) => void; onRemove?: (playerId: number) => void };
 
-/** Shared width of every squad slot (cards and empty slots), so five fit one row at 375px. */
-export const SLOT_WIDTH = "w-[3.85rem] sm:w-[5.5rem] lg:w-[6.5rem]";
+/**
+ * Shared width of every squad slot (cards and empty slots). On phones it follows the screen (18.4vw), so a
+ * row of five still fits at 320px (5 × 58.9px plus gaps) while each slot grows to 69px at 375px, capped at 4.6rem.
+ */
+export const SLOT_WIDTH = "w-[min(4.6rem,18.4vw)] sm:w-[5.5rem] lg:w-[6.5rem]";
+
+/** The picture inside a slot: the portrait, and the empty shirt drawn to the same visible size. */
+export const SLOT_ART = { portrait: "w-[88%] sm:w-[80%]", shirt: "w-full sm:w-[92%]" };
 
 const TEXT_SHADOW = "[text-shadow:0_1px_3px_rgba(0,0,0,0.85)]";
 
@@ -29,7 +35,7 @@ export default function PlayerCard(props: {
   const label = `${player.name ?? ""}${club?.name ? `, ${club.name}` : ""}${roleLabel ? `, ${roleLabel}` : ""}, ${pointsText} נקודות`;
   const content = (
     <>
-      <div className="relative w-[80%] transition-transform duration-200 ease-out group-hover:-translate-y-0.5">
+      <div className={`relative ${SLOT_ART.portrait} transition-transform duration-200 ease-out group-hover:-translate-y-0.5`}>
         <PlayerPortrait src={player.image_url} portrait={player.portrait_url} clubLogo={club?.logo_url} bare />
         {role && (
           <span
@@ -43,7 +49,7 @@ export default function PlayerCard(props: {
           </span>
         )}
       </div>
-      <div className={`mt-1 w-full truncate text-2xs font-bold leading-tight text-white sm:text-sm ${TEXT_SHADOW}`}>{shortName(player.name)}</div>
+      <div className={`mt-1 w-full truncate text-xs font-bold leading-tight text-white sm:text-sm ${TEXT_SHADOW}`}>{shortName(player.name)}</div>
       <div className={`text-base font-extrabold leading-tight text-spark-hi sm:text-lg ${TEXT_SHADOW}`}>
         <span className="num" dir={props.readOnly ? "ltr" : undefined}>{pointsText}</span>
         <span className="ms-0.5 text-2xs font-bold text-snow-dim">נק׳</span>
