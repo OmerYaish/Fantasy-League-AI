@@ -28,12 +28,20 @@ on every plan including Hobby):
 
 ### What differs on Vercel (automatic, from `VERCEL=1`)
 
-- UEFA portraits are off, and `backend/data/**`, `backend/tests/**` and `backend/scripts/**` are left out of the
-  function bundle (the API needs none of them). Sport5 photos, logos and shirts are still shown (see "Data and
-  licensing" below).
-- No recommendation warm-up at startup. The first recommendations request on a new instance builds the
-  predictions (about 30 s and about 1.1 GB peak, measured locally) and caches them for up to 6 hours.
-  `maxDuration` is 300 s, the Hobby maximum.
+- UEFA portraits are served as locally: the mapping file `backend/data/uefa/player_portraits/season_12.json`
+  ships in the function bundle (only `backend/tests/**` and `backend/scripts/**` are left out). Players without a
+  usable UEFA portrait show their Sport5 photo, then a silhouette. See "Data and licensing" below.
+- No recommendation warm-up at startup. Without the shared cache, every new function instance builds the
+  predictions on its first recommendations request (about 45 s and about 1.1 GB peak locally, more on one vCPU)
+  and keeps them for up to 6 hours. `maxDuration` is 300 s, the Hobby maximum.
+- Optional shared prediction cache (`RECOMMENDATIONS_SHARED_CACHE=true`, off by default): the first instance
+  that builds the predictions publishes them to the `recommendation_prediction_cache` collection, and every other
+  instance reads them in about 0.1 s instead of building. Only the squad-independent table (player id -> expected
+  points of the selected model) is shared; every request still filters and ranks its own draft and slot. A table
+  is reused only for the same round, deadline, pool capture, selection snapshot and model configuration, for at
+  most 6 hours and never after the deadline. Concurrent instances wait for one build (a lease document), a failed
+  build is shared for 5 minutes, and documents expire through a TTL index. Turning it on lets the API write that
+  one collection (one table per round and inputs, at most every 6 hours, plus a short-lived lease).
 - Rate limits are on, counted in the `rate_limits` collection, which a TTL index (created on first use) cleans
   up automatically. Callers are stored only as keyed hashes:
 
@@ -83,6 +91,7 @@ on every plan including Hobby):
 
    Mark the secret ones as **Sensitive**. Optional: `GOOGLE_REDIRECT_URI` (defaults to
    `{APP_BASE_URL}/api/auth/google/callback`), `MONGODB_TIMEOUT_MS`, `SESSION_TTL_DAYS`.
+   Optional, after approving its database writes: `RECOMMENDATIONS_SHARED_CACHE` = `true` (see above).
    Do not set `API_PROXY_TARGET`, `COOKIE_SECURE` (automatic over https), `UEFA_PORTRAITS_ENABLED`,
    `RATE_LIMITS_ENABLED`, `RECOMMENDATIONS_WARM_UP` or `VERCEL` (Vercel sets it).
 4. **Deploy.** The first deployment of a new project goes to Production.
@@ -131,7 +140,9 @@ Then test authentication and leagues with two Google accounts (the second can be
 5. Sign in with Google: you return to the site, signed in. The `fl_session` cookie is `HttpOnly`, `Secure` and
    `SameSite=Lax`.
 6. Build a squad and save it: the first save asks for a team name, which is permanent.
-7. Open recommendations for an empty position. The first request after a deployment can take 30–60 seconds;
+7. Open recommendations for an empty position. The first request after a deployment (and, without the shared
+   cache, the first on each new instance) can take about a minute; with the shared cache, open them once
+   before an evaluation session so the table is ready for everyone;
    later ones about a second.
 8. Create a private league and copy its invitation link.
 9. With the second account, open the link, sign in, save a named squad and join the league.
@@ -156,6 +167,12 @@ Vercel Authentication can protect the production domain on Hobby: **Settings →
 Vercel Authentication → All Deployments**. Every visitor then needs a Vercel account with access, which is
 usually too much for outside evaluators, so the default is to leave it off and rely on Google sign-in.
 
+## Speed: function region
+
+Every recommendations request reads the season, fixtures and the 2.2 MB player list from Atlas (about 1.3 s
+from Israel), and a prediction build reads much more. Put the functions in the Vercel region closest to the
+Atlas cluster (Settings → Functions → Function Region; Atlas shows the cluster's region on its overview).
+
 ## 7. Limits and cost
 
 Hobby is free and never bills: when a monthly allowance is used up, Vercel pauses the project instead. The
@@ -179,7 +196,10 @@ below the limits. Function responses are capped at 4.5 MB; the largest API respo
 
 ## Data and licensing
 
-- UEFA portraits are never shown on the hosted site (UEFA's terms §6.2 allow personal viewing only).
+- The hosted site shows UEFA portraits: browsers load them from `img.uefa.com` using the mapping (no images are
+  stored). UEFA's General Terms (§6.2) allow its content for personal viewing on UEFA's own platforms only, so
+  showing them on a public site needs UEFA's permission; this is the owner's decision. To turn them off, set
+  `UEFA_PORTRAITS_ENABLED=false` and redeploy (Sport5 photos are shown instead).
 - The site shows Sport5 data and loads Sport5 images (player photos, club logos and shirts) directly from
   `www.sport5.co.il`. Sport5's terms forbid copying or redistribution without prior written consent.
   `noindex` and a small audience do not change that: decide on it before deploying, and keep the site

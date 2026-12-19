@@ -420,9 +420,9 @@ database, scraping it or framing it, so this is a local prototype: it stores no 
 from Sport5 player ids to UEFA's own portrait URLs, and the browser loads the photos from UEFA's CDN. The
 current mapping, `backend/data/uefa/player_portraits/season_12.json`, is kept in this private repository
 so portraits work right after cloning, with no sync (the backend reads it on first use). Repository
-privacy is not permission to redistribute UEFA content: never enable portraits on a hosted deployment (they
-are off by default on Vercel, and the mapping file is left out of the Vercel bundle), and do not publish the
-repository or the file. Missing or outdated URLs fall back to the Sport5 photo, then the silhouette.
+privacy is not permission to redistribute UEFA content: the portraits are also served by the temporary Vercel
+deployment (on by default; `UEFA_PORTRAITS_ENABLED=false` turns them off), which needs UEFA's permission, and the
+repository and the file must not be published. Missing or outdated URLs fall back to the Sport5 photo, then the silhouette.
 Players are matched club by club (the curated club mapping above) on a Hebrew/Latin phonetic name match,
 corroborated by season minutes, goals and assists and by position; uncertain players get no portrait and
 keep the Sport5 photo, then the silhouette. `--check-images` checks each matched URL (one small request

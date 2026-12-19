@@ -210,8 +210,8 @@ class DeploymentDefaultTests(unittest.TestCase):
     def test_vercel_defaults_are_safe_and_local_defaults_unchanged(self):
         local, hosted = Settings(_env_file=None), vercel()
         self.assertEqual((local.on_vercel, local.portraits_enabled, local.warm_up_recommendations), (False, True, True))
-        self.assertEqual((hosted.on_vercel, hosted.portraits_enabled, hosted.warm_up_recommendations), (True, False, False))
-        self.assertTrue(vercel(uefa_portraits_enabled=True).portraits_enabled)  # an explicit value always wins
+        self.assertEqual((hosted.on_vercel, hosted.portraits_enabled, hosted.warm_up_recommendations), (True, True, False))  # UEFA portraits on, as locally
+        self.assertFalse(vercel(uefa_portraits_enabled=False).portraits_enabled)  # an explicit value always wins
 
     def test_api_responses_carry_security_and_noindex_headers(self):
         response = TestClient(main_app).get("/api/health")

@@ -30,7 +30,8 @@ from app.models.fantasy import PositionName
 from app.services.deadlines import DeadlineUnverifiable, RoundDeadline, season_round_deadline
 from app.services.player_recommendations import (MAX_RECOMMENDATIONS, Slot, SquadInputError, candidates_from,
                                                  check_draft, legal_candidates, rank)
-from app.services.recommendation_predictions import PredictionCache, PredictionsUnavailable, build_predictions, source_key
+from app.services.recommendation_predictions import (PredictionCache, PredictionsUnavailable, SharedPredictions,
+                                                     build_predictions, source_key)
 from app.services.squad_rules import SquadIn, SquadRules
 from app.services.squad_window import squad_window
 
@@ -111,7 +112,8 @@ async def recommendations(body: RecommendationsIn, request: Request, repo: Repo,
     cache = prediction_cache(request)
     try:
         key = await source_key(request.app.state.db, season.id, deadline, (selection.meta() or {}).get("snapshot_id"))
-        table = await cache.get(repo, key, deadline, now)
+        shared = SharedPredictions(request.app.state.db) if limits.recommendations_shared_cache else None
+        table = await cache.get(repo, key, deadline, now, shared)
     except PredictionsUnavailable as exc:
         log.info("recommendations unavailable: %s", exc)
         return unavailable(exc.reason)

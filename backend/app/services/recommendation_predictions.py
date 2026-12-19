@@ -16,14 +16,28 @@ Validity. A table is used only while all of these still hold, else it is rebuilt
 A build takes about 30 seconds; one build runs at a time and concurrent requests wait for it. A failed build is
 remembered for FAILURE_HOLD for the same inputs: requests during that time (including those that were waiting for the
 failed build) are told "unavailable" at once instead of each starting another 30-second build.
+
+Shared tables (optional, `recommendations_shared_cache`). On serverless hosting every new instance starts with an
+empty process, so each would repeat the build. With the shared cache on, a built table is also published to MongoDB
+(collection `recommendation_prediction_cache`, one document per inputs) and any instance whose own table is missing
+or stale first looks there. The table is squad-independent (player id -> expected points of the selected model), so
+sharing it changes no recommendation: every request still filters and ranks its own draft. A shared table is used
+only under exactly the validity rules above (same inputs, model block, at most MAX_AGE old, before the deadline). A
+lease document makes one instance build while the others wait for its result; a failed build is shared as a failure
+for FAILURE_HOLD. Database errors in the shared cache never block a request: the instance builds on its own.
 """
 from __future__ import annotations
 
 import asyncio
 import logging
+import uuid
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from typing import Any
+
+from pymongo import ASCENDING, IndexModel
+from pymongo.errors import DuplicateKeyError, PyMongoError
 
 from app.prediction.gradient_boosting import EXPERIMENTS as GB_EXPERIMENTS
 from app.prediction.historical_labels import BASE_MODEL, LABEL_POLICY, MODEL_ID
@@ -118,7 +132,8 @@ class PredictionCache:
     def table(self) -> PredictionTable | None:
         return self._table
 
-    async def get(self, repo, key: SourceKey, deadline: RoundDeadline, now: datetime) -> PredictionTable:
+    async def get(self, repo, key: SourceKey, deadline: RoundDeadline, now: datetime,
+                  shared: SharedPredictions | None = None) -> PredictionTable:
         if deadline.passed(now):
             raise PredictionsUnavailable("deadline_passed")
         table = self._table
@@ -130,6 +145,11 @@ class PredictionCache:
             if table is not None and table.fresh(key, now):
                 return table
             self._raise_recent_failure(key, now)  # the build this request waited for failed
+            if shared is not None:
+                table = await shared.wait_or_claim(key, now)  # another instance's table, or None: build it here
+                if table is not None:
+                    self._table, self._failure = table, None
+                    return table
             try:
                 payload = await self._builder(repo, deadline, now)
                 self._table = table_from_payload(payload, key, now)
@@ -138,8 +158,12 @@ class PredictionCache:
                 reason = exc.reason if isinstance(exc, PredictionsUnavailable) else "inference_failed"
                 log.warning("recommendation predictions failed (%s): %s: %s", reason, type(exc).__name__, exc)
                 self._failure = (key, now, reason)
+                if shared is not None:
+                    await shared.fail(key, reason)
                 raise PredictionsUnavailable(reason, type(exc).__name__) from exc
             self._failure = None
+            if shared is not None:
+                await shared.publish(self._table)
             return self._table
 
     def _raise_recent_failure(self, key: SourceKey, now: datetime) -> None:
@@ -147,6 +171,116 @@ class PredictionCache:
             failed_key, at, reason = self._failure
             if failed_key == key and now - at < FAILURE_HOLD:
                 raise PredictionsUnavailable(reason, "recent failure")
+
+
+SHARED_COLLECTION = "recommendation_prediction_cache"
+SHARED_INDEXES = [IndexModel([("expires_at", ASCENDING)], expireAfterSeconds=0, name="expires_at_ttl")]
+LEASE = timedelta(minutes=4)  # longer than a build on one vCPU, shorter than the function's 300 s limit
+POLL = timedelta(seconds=2)
+MAX_WAIT = timedelta(seconds=200)
+_shared_indexes_ready = False
+
+
+def shared_id(key: SourceKey) -> str:
+    """One document per inputs and model configuration."""
+    _, fingerprint = expected_version()
+    return (f"{MODEL_ID}:{fingerprint}:{key.season_id}:{key.round_id}:{int(key.deadline.timestamp())}:"
+            f"{key.capture_id}:{key.selection_id}")
+
+
+class SharedPredictions:
+    """The MongoDB side of the shared cache for one request (see the module docstring). Every method fails soft:
+    a database error is logged and the caller carries on as if the cache were off."""
+
+    def __init__(self, db, clock: Callable[[], datetime] = lambda: datetime.now(UTC),
+                 sleep: Callable[[float], Awaitable[Any]] = asyncio.sleep):
+        self._collection = db[SHARED_COLLECTION]
+        self._clock = clock
+        self._sleep = sleep
+        self._owner = uuid.uuid4().hex  # this request's lease, if it gets one
+
+    async def _ensure_indexes(self) -> None:
+        global _shared_indexes_ready
+        if not _shared_indexes_ready:
+            await self._collection.create_indexes(SHARED_INDEXES)
+            _shared_indexes_ready = True
+
+    async def load(self, key: SourceKey, now: datetime) -> PredictionTable | None:
+        """The published table for these inputs if it is still valid by the same rules as a local one."""
+        doc = await self._collection.find_one({"_id": shared_id(key)})
+        if doc is None or doc.get("kind") != "table":
+            return None
+        suffix, fingerprint = expected_version()
+        built_at = from_mongo_utc(doc.get("built_at"))
+        same_inputs = ((doc.get("season_id"), doc.get("round_id"), doc.get("capture_id"), doc.get("selection_id"))
+                       == (key.season_id, key.round_id, key.capture_id, key.selection_id)
+                       and from_mongo_utc(doc.get("deadline")) == key.deadline)
+        same_model = (doc.get("model_id") == MODEL_ID and str(doc.get("model_version", "")).endswith(suffix)
+                      and doc.get("config_fingerprint") == fingerprint)
+        values = {int(pid): float(v) for pid, v in doc.get("values") or []}
+        if not (same_inputs and same_model and built_at is not None and values):
+            return None
+        table = PredictionTable(key, built_at, MODEL_ID, doc["model_version"], doc["config_fingerprint"],
+                                doc.get("inputs_sha256", ""), values)
+        return table if table.fresh(key, now) and built_at <= now + POLL else None
+
+    async def _claim(self, key: SourceKey) -> tuple[bool, dict | None]:
+        """Takes the build lease unless another live one exists: (True, None), or (False, that lease)."""
+        lease_id, at = shared_id(key) + ":lease", self._clock()
+        try:
+            await self._collection.find_one_and_update(
+                {"_id": lease_id, "expires_at": {"$lte": at}},
+                {"$set": {"kind": "lease", "status": "building", "owner": self._owner, "expires_at": at + LEASE}},
+                upsert=True)
+            return True, None
+        except DuplicateKeyError:  # a live lease exists (the filter missed it, so the upsert collided)
+            return False, await self._collection.find_one({"_id": lease_id})
+
+    async def wait_or_claim(self, key: SourceKey, now: datetime) -> PredictionTable | None:
+        """A valid shared table (waiting while another instance builds it), or None once this request holds the lease
+        and should build. Raises PredictionsUnavailable for a shared recent failure or after MAX_WAIT."""
+        give_up = self._clock() + MAX_WAIT
+        try:
+            await self._ensure_indexes()
+            while True:
+                table = await self.load(key, now)
+                if table is not None:
+                    return table
+                claimed, lease = await self._claim(key)
+                if claimed:
+                    return None
+                if lease is not None and lease.get("status") == "failed":
+                    raise PredictionsUnavailable(lease.get("reason") or "inference_failed", "shared recent failure")
+                if self._clock() >= give_up:
+                    raise PredictionsUnavailable("predictions_pending")
+                await self._sleep(POLL.total_seconds())
+        except PyMongoError as exc:
+            log.warning("shared recommendation cache unavailable, building locally: %s", type(exc).__name__)
+            return None
+
+    async def publish(self, table: PredictionTable) -> None:
+        """Publishes a complete table in one document write (readers never see part of it), then ends the lease."""
+        key = table.key
+        doc = {"kind": "table", "season_id": key.season_id, "round_id": key.round_id, "deadline": key.deadline,
+               "capture_id": key.capture_id, "selection_id": key.selection_id, "model_id": table.model_id,
+               "model_version": table.model_version, "config_fingerprint": table.config_fingerprint,
+               "inputs_sha256": table.inputs_sha256, "built_at": table.built_at,
+               "expires_at": min(table.built_at + MAX_AGE, key.deadline),
+               "values": [[pid, v] for pid, v in sorted(table.values.items())]}
+        try:
+            await self._collection.replace_one({"_id": shared_id(key)}, doc, upsert=True)
+            await self._collection.delete_one({"_id": shared_id(key) + ":lease", "owner": self._owner})
+        except PyMongoError as exc:
+            log.warning("could not publish recommendation predictions: %s", type(exc).__name__)
+
+    async def fail(self, key: SourceKey, reason: str) -> None:
+        """Turns this request's lease into a shared failure, so other instances wait out FAILURE_HOLD too."""
+        try:
+            await self._collection.update_one(
+                {"_id": shared_id(key) + ":lease", "owner": self._owner},
+                {"$set": {"status": "failed", "reason": reason, "expires_at": self._clock() + FAILURE_HOLD}})
+        except PyMongoError as exc:
+            log.warning("could not share a recommendation build failure: %s", type(exc).__name__)
 
 
 async def build_predictions(repo, deadline: RoundDeadline, now: datetime) -> dict[str, Any]:

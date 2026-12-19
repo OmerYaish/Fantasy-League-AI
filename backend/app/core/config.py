@@ -27,6 +27,10 @@ class Settings(BaseSettings):
     # Default: on, except on Vercel, where an instance may be frozen after each response and every cold start
     # would spend CPU on a build no request asked for; there the first request builds (and caches) instead.
     recommendations_warm_up: bool | None = None
+    # Share built recommendation predictions between server instances through MongoDB (collection
+    # recommendation_prediction_cache; see app/services/recommendation_predictions.py). Off unless set: turning it on
+    # lets the API write that collection.
+    recommendations_shared_cache: bool = False
 
     # Google sign-in (OpenID Connect). The client secret and session secret stay server-side; sign-in is
     # refused until all three of google_client_id, google_client_secret and session_secret are set.
@@ -38,10 +42,9 @@ class Settings(BaseSettings):
     session_ttl_days: int = 30
     cookie_secure: bool | None = None  # default: true when app_base_url is https
 
-    # Local-only UEFA portraits (python -m app.cli sync-portraits); served only when the mapping file exists.
-    # UEFA's terms allow personal viewing only, so a hosted deployment never serves them: the default is off on
-    # Vercel (and the mapping file is excluded from the Vercel bundle as well).
-    uefa_portraits_enabled: bool | None = None
+    # UEFA portraits (python -m app.cli sync-portraits); served only when the mapping file exists. On by default,
+    # including on Vercel (the mapping file is part of the bundle); set false to show Sport5 photos only.
+    uefa_portraits_enabled: bool = True
     uefa_portraits_dir: Path = Path(__file__).resolve().parents[2] / "data" / "uefa" / "player_portraits"
 
     # Shared, MongoDB-backed request limits for abuse-prone endpoints (see app/api/rate_limit.py).
@@ -65,7 +68,7 @@ class Settings(BaseSettings):
 
     @property
     def portraits_enabled(self) -> bool:
-        return self.uefa_portraits_enabled if self.uefa_portraits_enabled is not None else not self.on_vercel
+        return self.uefa_portraits_enabled
 
     @property
     def warm_up_recommendations(self) -> bool:
