@@ -20,6 +20,9 @@ on every plan including Hobby):
 - The backend has no public URL of its own. On Vercel the Next.js `/api` proxy is switched off (Vercel sets
   `VERCEL=1` at build time), so the site never calls `localhost`.
 - Sessions, squads, leagues and request counters live in MongoDB, so every function instance shares them.
+- Only the **Production** deployment can open the database. On any other Vercel environment (`VERCEL_ENV` is
+  `preview` or `development`) the backend creates no MongoDB client at all, even if a connection string reaches
+  it, so a Preview built from an unreviewed branch can neither read nor change production data.
 - There are no cron jobs, background workers or scheduled syncs. Sport5 synchronization and official scoring
   stay manual, run locally with `python -m app.cli`, as before.
 
@@ -66,7 +69,8 @@ on every plan including Hobby):
    - **Root Directory**: the repository root (leave it empty). Do not choose `frontend/` or `backend/`.
    - **Framework Preset**: **Services** (detected from `vercel.json`). Do not override the build commands: each
      service has its own.
-3. Before deploying, open **Environment Variables** and add, for **Production**:
+3. Before deploying, open **Environment Variables** and add the variables below. For **each** one, tick
+   **Production** only and untick **Preview** and **Development** (Vercel ticks all three by default):
 
    | Name | Value | Secret? |
    |------|-------|---------|
@@ -85,8 +89,23 @@ on every plan including Hobby):
 5. If the production domain differs from the `APP_BASE_URL` you entered, correct the variable and
    **Redeploy** (Deployments → ⋯ → Redeploy): the backend reads it at startup.
 
-Once the project is connected, every push to another branch creates a Preview deployment. Previews cannot
-sign in (their host names are not registered with Google), but they share the production database.
+### Keep Previews away from production data
+
+Once the repository is connected, every push to a branch other than `main` creates a Preview deployment, and
+every push to `main` deploys Production. Three layers keep Previews isolated:
+
+1. **Production-only variables.** `MONGODB_URI`, `GOOGLE_CLIENT_SECRET` and `SESSION_SECRET` exist only in the
+   Production environment, so a Preview never receives them. Check under Settings → Environment Variables
+   that each row shows only "Production". Never add them to Preview, and never use "All Environments".
+2. **Code guard.** Even if a secret were added to Preview by mistake, the backend refuses to open MongoDB
+   outside Production (`Settings.database_allowed`). A Preview shows the site with "data unavailable" errors;
+   it cannot write anything, and a failed Preview build never runs at all.
+3. **No sign-in.** Preview host names are not registered with Google, and without `SESSION_SECRET` sign-in is
+   refused anyway.
+
+To stop Previews entirely, push nothing but `main` during the evaluation, or, once Production works,
+disconnect Git (Settings → Git → Disconnect): the current Production deployment keeps running, and nothing
+new deploys until you reconnect.
 
 ## 3. Connect Google sign-in
 

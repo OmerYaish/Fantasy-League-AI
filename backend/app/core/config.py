@@ -50,10 +50,18 @@ class Settings(BaseSettings):
 
     # Set to "1" by Vercel in builds and functions; never set it locally.
     vercel: str | None = None
+    # Set by Vercel: "production", "preview" or "development".
+    vercel_env: str | None = None
 
     @property
     def on_vercel(self) -> bool:
         return self.vercel == "1"
+
+    @property
+    def database_allowed(self) -> bool:
+        """Only Vercel's Production environment may open the database. A Preview deployment (any pushed branch)
+        runs unreviewed code, so it gets no client even if a connection string reaches it by mistake."""
+        return not self.on_vercel or self.vercel_env == "production"
 
     @property
     def portraits_enabled(self) -> bool:
