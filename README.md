@@ -483,21 +483,19 @@ In most of these cases, a better average metric did not lead to better squads.
 The application is available at **<https://fantasy-league-ai.vercel.app>**. Squads, recommendations, fixtures and rules
 can be used without an account.
 
-*The screenshots were taken from a local build of the deployed version. The squad, player and fixture screens show real
-competition data; the league screens use synthetic test data. Player portraits and club logos belong to their respective
-owners.*
+*The screenshots were taken from a local build of the deployed version, using a demonstration account. Players, fixtures
+and official points are real competition data. Player portraits and club logos belong to their respective owners.*
 
 ### 7.1 Building a squad
 
-<p align="center"><img src="docs/images/squad.jpg" width="640" alt="My Team screen: a complete 3-4-3 squad on a football pitch, four substitutes, remaining budget and a countdown to the deadline"></p>
+<p align="center"><img src="docs/images/squad.jpg" width="640" alt="My Team screen: a complete 3-4-3 squad on a football pitch, four substitutes, remaining budget, transfers, points and a countdown to the deadline"></p>
 
 *Figure 4. The main squad screen. The header shows the remaining budget, transfers, points and time to the deadline. The
-letters ק and ס mark the captain and vice-captain. This squad was built by accepting the first recommendation for every
-position; it is legal and costs exactly 120M.*
+letters ק and ס mark the captain, whose points count twice, and the vice-captain.*
 
 ### 7.2 Recommendations
 
-<p align="center"><img src="docs/images/recommendations.jpg" width="640" alt="Add Player panel open beside the pitch, with recommended midfielders above the search field, filters and full player list"></p>
+<p align="center"><img src="docs/images/recommendations.jpg" width="760" alt="Add Player panel open beside the pitch, with recommended forwards above the search field, filters and full player list"></p>
 
 *Figure 5. Selecting an empty position opens the Add Player panel. The cards at the top are the deployed model's
 recommendations for this squad and position. The full list, with search and filters, remains available below.*
@@ -511,21 +509,17 @@ vice-captain, move a player to the bench, or remove the player.*
 
 ### 7.4 Private leagues
 
-<p align="center"><img src="docs/images/league-standings.jpg" width="640" alt="Private league with an invitation code and a standings table of four synthetic teams"></p>
+<p align="center"><img src="docs/images/league-standings.jpg" width="600" alt="Private league with an invitation code and a standings table of five teams"></p>
 
-*Figure 7. A private league as seen by its administrator, with the invitation code and standings. Equal totals share first
-place, and a team with incomplete results has a partial total and no rank (synthetic data).*
+*Figure 7. A private league as seen by its administrator, with the invitation code and overall standings.*
 
-<p align="center"><img src="docs/images/league-member-squad.jpg" width="400" alt="Read-only view of another league member's locked squad, with starters, substitutes, captain and total points"></p>
-
-*Figure 8. Another member's squad for a completed matchday. It is read-only and becomes visible only after the deadline
-(synthetic data).*
+The private league example uses isolated demonstration data.
 
 ### 7.5 Fixtures and mobile layout
 
-<p align="center"><img src="docs/images/matches.jpg" width="640" alt="Fixtures of matchday 7 with kickoff times and club logos"></p>
+<p align="center"><img src="docs/images/matches.jpg" width="600" alt="Fixtures of matchday 7 with kickoff times and club logos"></p>
 
-*Figure 9. Fixtures and results by matchday.*
+*Figure 8. Fixtures by matchday.*
 
 <p align="center">
   <img src="docs/images/mobile-squad.jpg" width="270" alt="Mobile view of the squad on the pitch">
@@ -533,7 +527,7 @@ place, and a team with incomplete results has a partial total and no rank (synth
   <img src="docs/images/mobile-recommendations.jpg" width="270" alt="Mobile view of the recommendations and player list">
 </p>
 
-*Figure 10. The squad and recommendation screens on a mobile phone.*
+*Figure 9. The squad and recommendation screens on a mobile phone.*
 
 ---
 
