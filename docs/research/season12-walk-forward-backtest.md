@@ -9,7 +9,7 @@ predictions, results kept in separate files, metrics, squads and the player refe
 | Rounds | Label | What it is |
 |---|---|---|
 | MD5, MD6 | **strict prospective** | The original freezes, unchanged: MD5 payload `74c96a09…`, MD6 payload `8666a422…`. Predictions are read from the freezes; nothing is re-run. |
-| MD1–MD4 | **reference walk-forward** | Each round replayed as of 30 minutes before its first kickoff, with models refitted only on rounds completed before that time. Positions, prices and clubs come from the season reference (owner-confirmed invariance, see [the reference report](season12-player-reference.md)). Historical availability is **unknown** and labelled so. |
+| MD1–MD4 | **reference walk-forward** | Each round replayed as of 30 minutes before its first kickoff, with models refitted only on rounds completed before that time. Positions, prices and clubs come from the season reference (owner-confirmed invariance, see [the reference report](https://github.com/OmerYaish/Fantasy-League-AI/blob/bb30bd3d7f6744d4e19d6a6aa61685d26c49df2a/docs/season12-player-reference.md)). Historical availability is **unknown** and labelled so. |
 | MD5, MD6 replays | **retrospective** | The same reference replay for MD5/MD6, made after the fact. Reported separately and never mixed into the strict rows. |
 
 The replay is validated against the genuine freezes. Replaying MD5 and MD6 from their own frozen snapshots

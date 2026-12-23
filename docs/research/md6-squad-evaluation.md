@@ -245,7 +245,7 @@ Individual accuracy (common population, unrestricted Top-11):
 | gb_v4_two_stage | 1.291 | 1.403 | 2.037 | 2.224 | 0.489 | 0.422 | 36 | 33 |
 | wa_uefa_v1_1 | 1.303 | 1.362 | 2.107 | 2.250 | 0.453 | 0.436 | 27 | 36 |
 
-The matchday 5 figures are unchanged from [md5-squad-evaluation.md](md5-squad-evaluation.md) and [prospective-evaluation-md5.md](prospective-evaluation-md5.md).
+The matchday 5 figures are unchanged from [md5-squad-evaluation.md](../md5-squad-evaluation.md) and [prospective-evaluation-md5.md](../prospective-evaluation-md5.md).
 - **Eligibility differs between rounds.** Matchday 5 used the frozen pool without a selection filter: 797 common, 120M budget. Matchday 6 used the approved Sport5 selection: 819 common. Absolute numbers across rounds are therefore not like for like; within-round rankings are.
 - **No winner is established.** Two matchdays are far too few. The cumulative gap between first and second place is 2 points, less than one player's ordinary score.
 

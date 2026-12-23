@@ -1,8 +1,9 @@
 # Research reports
 
-These reports support the results in the [project report](../../README.md). They are **unchanged copies** of the originals
-on the research branches, collected here so that the evidence can be read from one place. The research code stays on
-those branches and is not part of the deployed application.
+These reports support the results in the [project report](../../README.md). They are copies of the originals on the
+research branches, collected here so that the evidence can be read from one place. Their text and results are
+**unchanged**; only the targets of five links were updated to match the new location. The research code stays on those
+branches and is not part of the deployed application.
 
 | Report | Used for | Original branch | Commit |
 |---|---|---|---|
@@ -34,4 +35,3 @@ E1 is documented in [gradient-boosting-prediction.md](../gradient-boosting-predi
   while the models are averaged over matchdays 1–6. On the same matchdays, playing time ranks the full list slightly
   worse than almost every model (Spearman .469 against .468–.492), not equally well or better as the report states. The
   project report adds comparisons on the same matchdays, calculated from the benchmark's stored per-matchday results.
-- A few links inside the copies point to files that exist only on the original branches.

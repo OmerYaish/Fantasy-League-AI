@@ -5,7 +5,7 @@ original four-model results:
 - matchday 5: 49 / 47 / 45 / 34;
 - matchday 6: 38 / 32 / 30 / 30.
 
-These are recorded in [md5-squad-evaluation.md](md5-squad-evaluation.md) and
+These are recorded in [md5-squad-evaluation.md](../md5-squad-evaluation.md) and
 [md6-squad-evaluation.md](md6-squad-evaluation.md). The results below come from the same two matchdays that
 motivated the policy. They are retrospective development diagnostics, not evidence of generalization. The next
 real matchday falls after the project submission, so no independent evidence exists yet.
@@ -13,7 +13,7 @@ real matchday falls after the project submission, so no independent evidence exi
 ## Why
 
 The matchday 5 and 6 error analysis is in
-[historical-backtesting-feasibility.md](historical-backtesting-feasibility.md), section 3.
+[historical-backtesting-feasibility.md](https://github.com/OmerYaish/Fantasy-League-AI/blob/f24f8723281a3cba0940685d6a597e28bfb31ba9/docs/historical-backtesting-feasibility.md), section 3.
 - Sport5 flags some players **Injured** before the deadline. Of 179 such eligible player-matchdays, 6 appeared,
   and only 1 of those started.
 - The shared appearance estimator still gives these players about 0.42.
