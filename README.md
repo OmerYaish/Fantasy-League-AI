@@ -4,21 +4,7 @@
 
 **Team members:** Omer Yaish, Guy Horn, Omer Setty
 
-**Live application:** <https://fantasy-league-ai.vercel.app> (Hebrew interface)
-
-## Abstract
-
-Fantasy football managers must choose players before each matchday without knowing who will play or score. This project
-studies how well a player's fantasy points can be predicted from information available before the deadline, and which
-model gives the most useful recommendations. We built a dataset of four UEFA Champions League seasons and compared
-weighted averages, recent form, gradient boosting, two-stage boosting and an event-based model under a strictly
-chronological protocol. The analysis revealed a hidden defect: exact historical labels existed only for appearances
-without a goal or clean sheet, so the boosting models had never been trained on a past goalscorer. Correcting the labels
-raised the two-stage model's total from 235 to 285 points in simulated legal squads over six matchdays. In 2,225
-recommendation scenarios, its first suggestion averaged 4.86 points, compared with 3.40 before the correction. These
-results are retrospective, cover one season, and do not establish statistical significance. The corrected model powers a
-deployed web application with squad building, official scoring, private leagues, and recommendations tailored to each
-user's budget, squad and open position.
+**Live application:** <https://fantasy-league-ai.vercel.app>
 
 ## Contents
 
@@ -29,8 +15,7 @@ user's budget, squad and open position.
 5. [Experimental Design](#5-experimental-design)
 6. [Results and Analysis](#6-results-and-analysis)
 7. [Application Demonstration](#7-application-demonstration)
-8. [Testing and Performance](#8-testing-and-performance)
-9. [Conclusions](#9-conclusions)
+8. [Conclusions](#8-conclusions)
 
 ---
 
@@ -531,37 +516,7 @@ The private league example uses isolated demonstration data.
 
 ---
 
-## 8. Testing and Performance
-
-| Test suite | Result |
-|---|---|
-| Backend unit and integration tests | 973 run, no failures, 3 skipped |
-| Frontend unit tests | 282 passed |
-| Browser tests of leagues and team names | 27 of 27 checks passed |
-
-All results are for the deployed commit `f8f130b`. The tests cover the squad rules, deadlines, scoring, leagues, access
-control, data leakage and the determinism of the models. They use substitutes for the database, Google and Sport5, and never contact production. The three skipped tests
-require a replicated database that was not available locally. Backend and frontend check their squad rules against the
-same [shared cases](shared/squad-validation-cases.json).
-
-**Recommendation response time.** Building the prediction table takes about 30 seconds, which is too long for a user
-request. Preparing it in advance removes this step.
-
-| Measurement | Environment | Time |
-|---|---|---:|
-| Building the table | Local | 30–33 s |
-| First request with a prepared table | Local | 2.7–2.8 s |
-| Following requests | Local | 0.9–1.5 s |
-| Ten consecutive requests | Production | 1.9–3.1 s |
-| Two slow requests | Production | 9.3 s and 9.9 s |
-
-The production times come from a small manual test over the internet and are not directly comparable with the local ones.
-The two slow requests were probably caused by new server instances starting, although this was not confirmed.
-All 15 production responses in the test matched the recommendations calculated locally.
-
----
-
-## 9. Conclusions
+## 8. Conclusions
 
 **Reliable training data mattered more than a more complex algorithm.** The largest improvement in this project came from
 discovering that the apparently safe historical labels had been selected by their outcome. Training only on labels known
