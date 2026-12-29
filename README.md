@@ -37,16 +37,15 @@ The main contributions are:
 
 1. a dataset and evaluation framework that prevent the use of information from after the deadline;
 2. a comparison of five model families, including negative results;
-3. the discovery and correction of a label-censoring defect in the training data;
-4. a benchmark that evaluates the decision made in the application, not only the prediction error;
-5. a deployed full-stack application that uses the selected model.
+3. a benchmark that evaluates the decision made in the application, not only the prediction error;
+4. a deployed full-stack application that uses the selected model.
 
 ---
 
 ## 2. System Specification
 
-**Users.** The application is intended for Hebrew-speaking football fans, mainly on mobile phones. A guest can build a
-draft squad, receive recommendations, and view fixtures and rules. A signed-in manager can also save a squad, make
+The application is intended for football fans, mainly on mobile phones. A guest can build a
+draft squad, receive recommendations, and view fixtures and rules. A signed-in user can also save a squad, make
 transfers before each deadline, receive official scores, and compete in private leagues.
 
 **Functional requirements**
@@ -60,7 +59,7 @@ transfers before each deadline, receive official scores, and compete in private 
 | Leagues | Create or join a private league, view standings, and view other members' locked squads |
 | Information | Show fixtures, results, and player points by matchday and category |
 
-**Main fantasy rules (2026/27 league phase)**
+**Main fantasy rules**
 
 | Rule | Value |
 |---|---|
@@ -69,10 +68,6 @@ transfers before each deadline, receive official scores, and compete in private 
 | Transfers and deadline | 3 per matchday; squads lock 30 minutes before the first kickoff |
 | Captain | Points are doubled; the vice-captain replaces a captain who did not play |
 | Points | Mainly appearance, goals, assists, clean sheets, goals conceded, penalties and cards; the value of a goal depends on position ([full table](backend/app/scoring/rules.py)) |
-
-**Non-functional requirements.** The server must validate every squad independently of the browser. If the match schedule
-cannot be verified, editing must be refused. Recommendations should not depend on training a model during a request. The
-interface must work in Hebrew, right to left, from a width of 320 pixels.
 
 ---
 
