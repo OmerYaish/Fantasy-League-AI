@@ -109,7 +109,7 @@ flowchart LR
 Current players, prices, fixtures and official points come from Sport5's public fantasy service. For past seasons Sport5
 provides only fixtures, line-ups and match events, so player points are reconstructed by the project's own
 [scoring engine](backend/app/scoring). For 2026/27, all 1,007 player rows with both an official and a reconstructed value
-agreed ([audit](docs/step-12a1-audit-findings.md)). Features and targets are then built for every season, matchday and
+agreed ([audit](docs/research/shared-feature-quality-audit.md)). Features and targets are then built for every season, matchday and
 player ([`prediction_dataset.py`](backend/app/services/prediction_dataset.py)).
 
 ### 3.3 Squads, scoring and leagues
@@ -278,7 +278,7 @@ The player populations differ, so results should be compared **within** an exper
 
 **E5** imitates the application. In each matchday, 14 or 15 generated squads produce scenarios in which one position is
 open. All methods rank the same legal candidates, typically more than 300. Results are averaged within each matchday and
-then across matchdays. E5 also includes five simple baselines, such as ranking players by price or playing time. Four of
+then across matchdays. E5 also includes five simple baselines, such as ranking players by price or playing time; the table shows the three strongest. Four of
 them need results from the current season and are therefore available only from matchday 2.
 
 ### 5.3 Metrics
