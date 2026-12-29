@@ -4,7 +4,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 
 from app.core.config import settings
 from app.core.database import DatabaseNotConfiguredError
-from app.models.fantasy import Fixture, MatchDetail, Player, PlayerDetail, PositionName, Season, Team
+from app.models.fantasy import Fixture, MatchDetail, Player, PlayerDetail, PositionName, Season, SquadPlayer, Team
 from app.repositories.fantasy import FantasyRepository
 from app.services.fantasy_queries import FantasyQueries
 from app.services.portraits import PortraitStore
@@ -46,6 +46,13 @@ async def players(queries: Queries, team_id: int | None = None, position: Positi
         raise HTTPException(status_code=503, detail={
             "code": "selection_unavailable", "error": str(exc),
             "message": "The approved Sport5 player selection is missing or invalid; run the selection refresh."}) from exc
+
+
+@router.get("/squad-players")
+async def squad_players(queries: Queries) -> list[SquadPlayer]:
+    """Every stored pool player for the My Team page, each marked `selectable` with its `selection_status`: the
+    players of `/players?include_unavailable=true` without their statistics (`/players/{id}` has those)."""
+    return await queries.squad_players()
 
 
 @router.get("/selection")

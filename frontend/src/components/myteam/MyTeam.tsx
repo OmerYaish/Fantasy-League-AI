@@ -124,10 +124,14 @@ export default function MyTeam() {
     }
   }
 
+  // The running player-pool request, so the saved team can be requested alongside it instead of after it.
+  const poolRequest = useRef<Promise<Player[]> | null>(null);
   useEffect(() => {
     const controller = new AbortController();
     const { signal } = controller;
-    Promise.all([api.season(signal), api.teams(signal), api.fixtures(signal), api.squadPlayers(signal)])
+    const pool = api.squadPlayers(signal);
+    poolRequest.current = pool;
+    Promise.all([api.season(signal), api.teams(signal), api.fixtures(signal), pool])
       .then(([season, teams, fixtures, players]) => setState({ status: "ready", data: { season, teams, fixtures, players } }))
       .catch((err: unknown) => {
         if (!signal.aborted) setState({ status: "error", message: err instanceof Error ? err.message : "שגיאה לא ידועה" });
@@ -166,18 +170,21 @@ export default function MyTeam() {
     return () => window.clearTimeout(id);
   }, [windowDto]);
 
-  // Signed in: load the saved team once the player pool is known; a guest draft from before sign-in is
-  // offered on top of it as unsaved changes (never saved without the user's click).
-  const pool = state.status === "ready" ? state.data.players : null;
-  const teamKey = userId === null || pool === null ? null : `${userId}#${teamAttempt}`;
+  // Signed in: load the saved team as soon as the user is known, and place it once the player pool is known too;
+  // a guest draft from before sign-in is offered on top of it as unsaved changes (never saved without the user's
+  // click). `attempt` is part of the key: retrying a failed page load starts a new pool request.
+  const teamKey = userId === null ? null : `${userId}#${teamAttempt}#${attempt}`;
   const teamStatus = teamKey === null ? "idle" : teamLoad?.key === teamKey ? teamLoad.status : "loading";
   useEffect(() => {
-    if (teamKey === null || pool === null) return;
+    const poolLoad = poolRequest.current;
+    if (teamKey === null || poolLoad === null) return;
     const storage = browserSessionStorage();
     const controller = new AbortController();
     teamApi.load(controller.signal).then(
-      (res) => {
-        if (controller.signal.aborted) return;
+      async (res) => {
+        const pool = await poolLoad.catch(() => null);
+        // Without the pool nothing is placed (or reported as removed): the page shows the data error and its retry.
+        if (controller.signal.aborted || pool === null) return;
         const synced = adoptGuestDraft(hydrate(res.team, new Map(pool.map((p) => [p.id, p])), res.transfers), readGuestDraft(storage));
         clearGuestDraft(storage);
         setDraft(synced.draft);
@@ -207,7 +214,7 @@ export default function MyTeam() {
       },
     );
     return () => controller.abort();
-  }, [teamKey, pool, refreshAuth, userId]);
+  }, [teamKey, refreshAuth, userId]);
 
   // Signed in: the user's own stored matchday results, read only for the header's two scoring figures.
   const [resultsLoad, setResultsLoad] = useState<{ key: string; state: ResultsState } | null>(null);

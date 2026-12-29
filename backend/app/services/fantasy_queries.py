@@ -1,6 +1,7 @@
 """Read-side service for the API: serves synchronized data from MongoDB only (no Sport5 fallback)."""
 from __future__ import annotations
 
+import asyncio
 from datetime import datetime
 
 from app.models.fantasy import (
@@ -11,6 +12,7 @@ from app.models.fantasy import (
     PlayerStatistics,
     PositionName,
     Season,
+    SquadPlayer,
     Team,
     UpcomingFixture,
 )
@@ -24,6 +26,9 @@ class DataNotSyncedError(Exception):
     """The database holds no synchronized season yet."""
 
 
+NOT_SYNCED = "No season has been synchronized yet. Run: python -m app.cli sync"
+
+
 class FantasyQueries:
     def __init__(self, repo: FantasyRepository, portraits: PortraitStore | None = None):
         self._repo = repo
@@ -32,11 +37,18 @@ class FantasyQueries:
     async def current_season(self) -> Season:
         season = await self._repo.latest_season()
         if season is None:
-            raise DataNotSyncedError("No season has been synchronized yet. Run: python -m app.cli sync")
+            raise DataNotSyncedError(NOT_SYNCED)
         return season
 
+    async def _current_ids(self) -> tuple[int, int | None]:
+        """Current season and round ids, for reads that do not need the season's rounds and rules."""
+        ids = await self._repo.latest_season_ids()
+        if ids is None:
+            raise DataNotSyncedError(NOT_SYNCED)
+        return ids
+
     async def teams(self) -> list[Team]:
-        return await self._repo.teams((await self.current_season()).id)
+        return await self._repo.teams((await self._current_ids())[0])
 
     async def players(self, team_id: int | None = None, position: PositionName | None = None,
                       include_unavailable: bool = False) -> list[Player]:
@@ -57,6 +69,15 @@ class FantasyQueries:
         return [p.model_copy(update={"season_stats": stats.get(p.id), "portrait_url": portraits.get(p.id),
                                      **selection.api_fields(p.id), **registration.api_fields(p.id)}) for p in players]
 
+    async def squad_players(self) -> list[SquadPlayer]:
+        """Every stored pool player, selectable or not, each with its selection status: the same players and values
+        as `players(include_unavailable=True)`, without statistics."""
+        season_id, round_id = await self._current_ids()
+        players, selection = await asyncio.gather(
+            self._repo.squad_players(season_id), self._repo.selection_of(season_id, round_id))
+        portraits = self._portrait_urls(season_id)
+        return [p.model_copy(update={"portrait_url": portraits.get(p.id), **selection.api_fields(p.id)}) for p in players]
+
     async def selection(self) -> dict:
         """Source, round, capture time and freshness of the selection snapshot the player list is based on."""
         return (await self._repo.selection(await self.current_season())).meta()
@@ -67,7 +88,7 @@ class FantasyQueries:
     async def fixtures(
         self, round_id: int | None = None, team_id: int | None = None, upcoming: bool | None = None
     ) -> list[Fixture]:
-        fixtures = await self._repo.fixtures((await self.current_season()).id)
+        fixtures = await self._repo.fixtures((await self._current_ids())[0])
         if round_id is not None:
             fixtures = [f for f in fixtures if f.round_id == round_id]
         if team_id is not None:

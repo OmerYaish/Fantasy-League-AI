@@ -116,13 +116,13 @@ export interface Player {
   name: string | null;
   position: Position | null;
   price: number | null;
-  shirt_number: number | null;
+  shirt_number?: number | null; // absent from the squad list (api.squadPlayers), like the statistics below
   image_url: string | null;
   /** Local-only UEFA portrait for a verified player match; absent or null otherwise. */
   portrait_url?: string | null;
   official_points: number | null;
-  official_stats: Record<string, StatComponent> | null;
-  last_round: PlayerRoundPoints | null;
+  official_stats?: Record<string, StatComponent> | null;
+  last_round?: PlayerRoundPoints | null;
   season_stats?: PlayerSeasonStats | null;
   /** Sport5 team-builder selectability: false for a stored player Sport5 does not currently offer (never addable). */
   selectable?: boolean | null;

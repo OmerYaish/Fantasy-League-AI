@@ -192,6 +192,23 @@ class Player(BaseModel):
     season_stats: PlayerSeasonStats | None = None
 
 
+class SquadPlayer(BaseModel):
+    """What the My Team page needs of every pool player (GET /api/squad-players): the same values as `Player`,
+    without the per-player statistics, which the page loads one player at a time (GET /api/players/{id})."""
+    ATTACHED: ClassVar[frozenset[str]] = frozenset({"portrait_url", "selectable", "selection_status"})  # not stored
+
+    id: int
+    team_id: int
+    name: str | None
+    position: PositionName | None
+    price: float | None
+    image_url: str | None
+    official_points: int | None
+    portrait_url: str | None = None
+    selectable: bool | None = None
+    selection_status: str | None = None
+
+
 class PlayerMatchdayStatistics(BaseModel):
     fixture_id: int
     round_id: int | None

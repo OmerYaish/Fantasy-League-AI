@@ -188,8 +188,8 @@ export const api = {
   fixtures: (signal?: AbortSignal) => getJson<Fixture[]>("/api/fixtures", signal),
   players: (signal?: AbortSignal) => getJson<Player[]>("/api/players", signal),
   /** Every stored pool player, each marked `selectable` by Sport5's team builder, so saved squads render; only
-   * selectable ones are offered for adding. */
-  squadPlayers: (signal?: AbortSignal) => getJson<Player[]>("/api/players?include_unavailable=true", signal),
+   * selectable ones are offered for adding. Carries no statistics: those load per player (`player`). */
+  squadPlayers: (signal?: AbortSignal) => getJson<Player[]>("/api/squad-players", signal),
   player: (id: number, signal?: AbortSignal) => getJson<PlayerDetail>(`/api/players/${id}`, signal),
   match: (id: number, signal?: AbortSignal) => getJson<MatchDetail>(`/api/fixtures/${id}`, signal),
   /** Official Sport5 points per captured matchday, and one matchday's statistics (Step 17E.2). */

@@ -11,6 +11,7 @@
       "entrypoint": "app.main:app",
       "functions": {
         "**/*.py": {
+          "regions": ["arn1"],
           "maxDuration": 300,
           "excludeFiles": "{tests/**,scripts/**,backend/tests/**,backend/scripts/**}"
         }

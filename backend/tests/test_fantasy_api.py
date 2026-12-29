@@ -45,6 +45,30 @@ class FantasyApiTest(unittest.TestCase):
         self.assertNotIn("_id", body[0])
         self.assertEqual([p["id"] for p in self.api.get("/api/players", params={"position": "GK"}).json()], [11])
 
+    def test_squad_players_are_the_full_pool_without_statistics(self):
+        everyone = self.api.get("/api/players", params={"include_unavailable": "true"}).json()
+        response = self.api.get("/api/squad-players")
+        self.assertEqual(response.status_code, 200)
+        fields = {"id", "team_id", "name", "position", "price", "image_url", "official_points", "portrait_url",
+                  "selectable", "selection_status"}
+        self.assertEqual(response.json(), [{k: p[k] for k in fields} for p in everyone])
+        self.assertTrue(everyone)
+
+    def test_squad_players_without_an_approved_selection_are_never_selectable(self):
+        self.db["sport5_selection"].docs.clear()
+        everyone = self.api.get("/api/players", params={"include_unavailable": "true"}).json()
+        body = self.api.get("/api/squad-players").json()
+        self.assertEqual([p["id"] for p in body], [p["id"] for p in everyone])
+        self.assertEqual({(p["selectable"], p["selection_status"]) for p in body}, {(False, "no_sport5_snapshot")})
+
+    def test_squad_players_follow_a_pool_change_at_once(self):
+        self.db["players"].docs[0]["price"] = 12.5  # nothing is cached: a new value is served by the next request
+        gone = self.db["players"].docs[1]
+        gone["in_pool"] = False
+        body = {p["id"]: p for p in self.api.get("/api/squad-players").json()}
+        self.assertEqual(body[self.db["players"].docs[0]["id"]]["price"], 12.5)
+        self.assertNotIn(gone["id"], body)
+
     def test_players_rejects_unknown_position_filter(self):
         self.assertEqual(self.api.get("/api/players", params={"position": "STRIKER"}).status_code, 422)
 
@@ -132,7 +156,7 @@ class FantasyApiTest(unittest.TestCase):
 
 
 class FantasyApiErrorTest(unittest.TestCase):
-    ENDPOINTS = ("/api/seasons/current", "/api/teams", "/api/players", "/api/players/10", "/api/fixtures")
+    ENDPOINTS = ("/api/seasons/current", "/api/teams", "/api/players", "/api/squad-players", "/api/players/10", "/api/fixtures")
 
     def get_all(self, db):
         previous = getattr(app.state, "db", None)

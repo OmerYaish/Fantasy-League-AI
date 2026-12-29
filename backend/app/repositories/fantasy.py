@@ -24,6 +24,7 @@ from app.models.fantasy import (
     PositionName,
     Round,
     Season,
+    SquadPlayer,
     StatComponent,
     Team,
 )
@@ -149,6 +150,11 @@ def from_document(model: type[M], doc: dict[str, Any]) -> M:
     return model.model_validate(doc)  # _id, season_id, synced_at etc. are ignored as extra fields
 
 
+# MongoDB returns only 101 documents in a query's first batch, so a longer list costs a second round trip to the
+# database. One batch holds every list read here (it is still capped at 16 MB by the server).
+READ_BATCH = 5000
+
+
 class FantasyRepository:
     def __init__(self, db: Any):
         self._db = db
@@ -218,7 +224,10 @@ class FantasyRepository:
     async def selection(self, season: Season) -> Sport5Selection:
         """Who can be picked: the season's approved Sport5 selection snapshot (valid until an explicit refresh;
         nobody is selectable while it is missing or invalid)."""
-        return await load_selection(self._db, season.id, season.current_round_id)
+        return await self.selection_of(season.id, season.current_round_id)
+
+    async def selection_of(self, season_id: int, current_round_id: int | None) -> Sport5Selection:
+        return await load_selection(self._db, season_id, current_round_id)
 
     async def mark_players_left_pool(self, season_id: int, synced_at: datetime) -> int:
         """Flag players missing from the latest pool instead of deleting them."""
@@ -245,13 +254,20 @@ class FantasyRepository:
     async def latest_season(self) -> Season | None:
         """The current season (as Sport5 flags it) with its rounds; previous seasons synced for history
         are never served as current. Falls back to the most recently synced season."""
-        doc = await self._db.seasons.find_one({"is_current": True}, sort=[("synced_at", DESCENDING)])
-        if doc is None:
-            doc = await self._db.seasons.find_one({}, sort=[("synced_at", DESCENDING)])
+        doc = await self._latest_season_document()
         if doc is None:
             return None
         rounds = await self._find(Round, "rounds", {"season_id": doc["id"]}, sort=[("index", ASCENDING), ("id", ASCENDING)])
         return Season.model_validate({**doc, "rounds": [r.model_dump() for r in rounds]})
+
+    async def latest_season_ids(self) -> tuple[int, int | None] | None:
+        """(season id, current round id) of `latest_season`, without reading its rounds."""
+        doc = await self._latest_season_document()
+        return None if doc is None else (doc["id"], doc.get("current_round_id"))
+
+    async def _latest_season_document(self) -> dict[str, Any] | None:
+        doc = await self._db.seasons.find_one({"is_current": True}, sort=[("synced_at", DESCENDING)])
+        return doc if doc is not None else await self._db.seasons.find_one({}, sort=[("synced_at", DESCENDING)])
 
     async def teams(self, season_id: int) -> list[Team]:
         return await self._find(Team, "teams", {"season_id": season_id}, sort=[("id", ASCENDING)])
@@ -268,6 +284,13 @@ class FantasyRepository:
         if position is not None:
             query["position"] = position
         return await self._find(Player, "players", query, sort=[("id", ASCENDING)])
+
+    async def squad_players(self, season_id: int) -> list[SquadPlayer]:
+        """Every pool player, reading only the fields the squad page shows."""
+        fields = {name: 1 for name in SquadPlayer.model_fields if name not in SquadPlayer.ATTACHED}
+        docs = await self._db.players.find({"season_id": season_id, "in_pool": True}, {**fields, "_id": 0},
+                                           sort=[("id", ASCENDING)], batch_size=READ_BATCH).to_list()
+        return [from_document(SquadPlayer, d) for d in docs]
 
     async def player(self, season_id: int, player_id: int) -> Player | None:
         doc = await self._db.players.find_one({"season_id": season_id, "id": player_id})
@@ -364,5 +387,5 @@ class FantasyRepository:
         return {d["player_id"]: from_document(PlayerSeasonStats, d) for d in docs}
 
     async def _find(self, model: type[M], collection: str, query: dict[str, Any], sort: list[tuple[str, int]]) -> list[M]:
-        docs = await self._db[collection].find(query, sort=sort).to_list()
+        docs = await self._db[collection].find(query, sort=sort, batch_size=READ_BATCH).to_list()
         return [from_document(model, d) for d in docs]

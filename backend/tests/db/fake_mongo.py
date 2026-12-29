@@ -288,7 +288,7 @@ class FakeCollection:
         return _Result(deleted_count=1)
 
     def find(self, query: dict[str, Any], projection: dict[str, Any] | None = None,
-             sort: list[tuple[str, int]] | None = None) -> _Cursor:
+             sort: list[tuple[str, int]] | None = None, batch_size: int = 0) -> _Cursor:
         """Like pymongo: the second positional argument is the projection (inclusion only, plus `_id: 0`)."""
         self._database.check(self.name, "find")
         docs = copy.deepcopy(_sort([d for d in self.docs if _matches(d, _bson(query))], sort))
